@@ -1,456 +1,208 @@
-// ============================================================================
-//  Kyas Hub — ImGui Menu System
-//  Styled after VantaRL's menu layout: tabbed navigation with sub-pages.
-//
-//  Toggle: L3+R3 (handled in pad.cpp)
-//  Navigation: D-pad/sticks in menu mode
-//  Brand: "Kyas Hub" with accent color scheme
-// ============================================================================
-
+// Menu and HUD, drawn with the opaque software renderer.
+// L3+R3 opens, D-pad moves and changes, L1/R1 switch tabs, X selects, O closes.
 #include "kyas.h"
 #include "datalog.h"
+#include "platform.h"
 #include <cstdio>
-
-// Forward declare ImGui types we need
-namespace ImGui {
-    bool Begin(const char*, bool* = nullptr, int = 0);
-    void End();
-    void Text(const char*, ...);
-    void TextColored(const float*, const char*, ...);
-    bool Checkbox(const char*, bool*);
-    bool SliderFloat(const char*, float*, float, float, const char* = "%.2f", int = 0);
-    bool SliderInt(const char*, int*, int, int, const char* = "%d", int = 0);
-    bool Button(const char*, const float* = nullptr);
-    bool BeginTabBar(const char*, int = 0);
-    bool BeginTabItem(const char*, bool* = nullptr, int = 0);
-    void EndTabItem();
-    void EndTabBar();
-    void Separator();
-    void SameLine(float = 0, float = -1);
-    void Spacing();
-    void Dummy(const float*);
-    void SetNextWindowPos(const float*, int = 0, const float* = nullptr);
-    void SetNextWindowSize(const float*, int = 0);
-    void SetNextWindowBgAlpha(float);
-    void PushStyleColor(int, const float*);
-    void PopStyleColor(int = 1);
-    void PushStyleVar(int, float);
-    void PushStyleVar(int, const float*);
-    void PopStyleVar(int = 1);
-    bool Combo(const char*, int*, const char* const*, int, int = -1);
-    void Columns(int = 1, const char* = nullptr, bool = true);
-    void NextColumn();
-    bool InputText(const char*, char*, size_t, int = 0, void* = nullptr, void* = nullptr);
-    bool CollapsingHeader(const char*, int = 0);
-    void SetCursorPosX(float);
-    float GetWindowWidth();
-    float GetCursorPosX();
-    void TextWrapped(const char*, ...);
-    void BulletText(const char*, ...);
-    void SetWindowFontScale(float);
-}
+#include <orbis/Pad.h>
 
 namespace kyas::menu {
 
-// ---- Menu state ----------------------------------------------------------
+std::atomic<int> revision{0};
 
-static int s_active_tab = 0;
-static int s_bot_model_idx = 0;  // 0 = rule-based
-
-// Profile names
-static char s_profile_name[32] = "Default";
-
-// Bot model names (rule-based only for now — MODEL.bin format unknown)
-static const char* BOT_MODELS[] = {
-    "Rule-Based (Built-in)",
+enum class Type { Toggle, Float, Int, Action, Info };
+struct Row {
+    const char *name;
+    Type        type;
+    void       *value;
+    float       lo, hi, step;
+    void      (*action)();
+    const char *unit;
 };
-static constexpr int NUM_BOT_MODELS = 1;
 
-// ---- Brand colors -------------------------------------------------------
+static void do_save()    { config::save_profile(g_config.active_profile); config::save(); }
+static void do_load()    { config::load_profile(g_config.active_profile); }
+static void do_reset()   { config::reset_defaults(); }
+static void do_dump()    { datalog::request_dump(); }
+static void do_clear()   { datalog::request_clear(); }
 
-static constexpr float COL_ACCENT[4]     = {0.42f, 0.56f, 1.0f, 1.0f}; // soft blue
-static constexpr float COL_ACCENT_DIM[4] = {0.32f, 0.42f, 0.78f, 1.0f};
-static constexpr float COL_TITLE[4]      = {0.95f, 0.95f, 1.0f, 1.0f};
-static constexpr float COL_GREEN[4]      = {0.3f, 1.0f, 0.4f, 1.0f};
-static constexpr float COL_RED[4]        = {1.0f, 0.3f, 0.3f, 1.0f};
-static constexpr float COL_YELLOW[4]     = {1.0f, 0.9f, 0.3f, 1.0f};
-static constexpr float COL_DIM[4]        = {0.6f, 0.6f, 0.65f, 1.0f};
+#define TOGGLE(n, f)              {n, Type::Toggle, &g_config.f, 0, 1, 1, nullptr, ""}
+#define FLOAT(n, f, lo, hi, s, u) {n, Type::Float, &g_config.f, lo, hi, s, nullptr, u}
+#define INT(n, f, lo, hi)         {n, Type::Int, &g_config.f, lo, hi, 1, nullptr, ""}
+#define ACTION(n, fn)             {n, Type::Action, nullptr, 0, 0, 0, fn, ""}
 
-// ---- Draw helpers -------------------------------------------------------
+static const Row BOT[] = {
+    TOGGLE("Bot", bot_enabled),
+    FLOAT("Aggression", bot_aggression, 0.0f, 1.0f, 0.05f, ""),
+    FLOAT("Reaction delay", bot_reaction_delay, 0.0f, 0.5f, 0.01f, " s"),
+    TOGGLE("Aerials", bot_aerial),
+    TOGGLE("Speed flip kickoff", bot_speedflip),
+    TOGGLE("Advanced mechanics", bot_advanced_mechanics),
+    TOGGLE("Pause on my input", bot_auto_pause),
+    FLOAT("Pause length", bot_pause_duration, 0.1f, 5.0f, 0.1f, " s"),
+};
+static const Row SETTINGS[] = {
+    TOGGLE("Status HUD", hud_visible),
+    INT("Color", menu_accent, 0, 3),
+    INT("Profile", active_profile, 0, KYAS_MAX_PROFILES - 1),
+    ACTION("Save profile", do_save),
+    ACTION("Load profile", do_load),
+    ACTION("Reset to defaults", do_reset),
+};
+static const Row LOG[] = {
+    TOGGLE("Log matches", datalog_enabled),
+    ACTION("Write one snapshot", do_dump),
+    ACTION("Clear log", do_clear),
+};
+struct Tab { const char *name; const Row *rows; int count; };
+static const Tab TABS[] = {
+    {"Bot", BOT, sizeof(BOT) / sizeof(Row)},
+    {"Settings", SETTINGS, sizeof(SETTINGS) / sizeof(Row)},
+    {"Log", LOG, sizeof(LOG) / sizeof(Row)},
+    {"Info", nullptr, 0},
+};
+static constexpr int TAB_COUNT = 4;
 
-static void draw_header() {
-    float w = ImGui::GetWindowWidth();
-    ImGui::SetCursorPosX((w - 200.0f) * 0.5f);
+static int s_tab, s_row; // written by the pad thread only
 
-    ImGui::PushStyleColor(0 /*ImGuiCol_Text*/, COL_TITLE);
-    ImGui::SetWindowFontScale(1.3f);
-    ImGui::Text("KYAS HUB");
-    ImGui::SetWindowFontScale(1.0f);
-    ImGui::PopStyleColor();
-
-    ImGui::SameLine();
-    ImGui::TextColored(COL_DIM, "v" KYAS_VERSION);
-    ImGui::Separator();
-    ImGui::Spacing();
+static void format(const Row &r, char *out, size_t size) {
+    switch (r.type) {
+    case Type::Toggle: snprintf(out, size, "%s", *(bool *)r.value ? "ON" : "OFF"); break;
+    case Type::Float:  snprintf(out, size, "%.2f%s", (double)*(float *)r.value, r.unit); break;
+    case Type::Int:    snprintf(out, size, "%d", *(int *)r.value + 1); break;
+    default:           snprintf(out, size, "X"); break;
+    }
 }
 
-// ---- Tab: Bot Settings --------------------------------------------------
+static void change(const Row &r, int dir) {
+    if (r.type == Type::Toggle) {
+        *(bool *)r.value = !*(bool *)r.value;
+    } else if (r.type == Type::Float) {
+        float v = *(float *)r.value + r.step * (float)dir;
+        *(float *)r.value = v < r.lo ? r.lo : v > r.hi ? r.hi : v;
+    } else if (r.type == Type::Int) {
+        const int span = (int)r.hi + 1;
+        *(int *)r.value = (*(int *)r.value + dir + span) % span;
+    }
+}
 
-static void draw_tab_bot() {
-    ImGui::Checkbox("Bot Enabled", &g_config.bot_enabled);
+void input(uint32_t pressed, uint32_t held, uint64_t now) {
+    static uint64_t repeat_at;
+    const uint32_t dpad = ORBIS_PAD_BUTTON_UP | ORBIS_PAD_BUTTON_DOWN | ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT;
+    if (pressed & dpad) repeat_at = now + 400000;
+    else if ((held & dpad) && now >= repeat_at) {
+        pressed |= held & dpad;
+        repeat_at = now + 90000;
+    }
+    if (!pressed) return;
 
-    if (g_config.bot_enabled) {
-        ImGui::TextColored(COL_GREEN, "STATUS: ACTIVE");
+    const Tab &t = TABS[s_tab];
+    if (pressed & ORBIS_PAD_BUTTON_CIRCLE) {
+        g_menu_open.store(false);
+    } else if (pressed & (ORBIS_PAD_BUTTON_L1 | ORBIS_PAD_BUTTON_R1)) {
+        s_tab = (s_tab + (pressed & ORBIS_PAD_BUTTON_R1 ? 1 : TAB_COUNT - 1)) % TAB_COUNT;
+        s_row = 0;
+    } else if (t.count) {
+        const Row &r = t.rows[s_row];
+        if (pressed & ORBIS_PAD_BUTTON_UP)         s_row = (s_row + t.count - 1) % t.count;
+        else if (pressed & ORBIS_PAD_BUTTON_DOWN)  s_row = (s_row + 1) % t.count;
+        else if (pressed & ORBIS_PAD_BUTTON_LEFT)  change(r, -1);
+        else if (pressed & ORBIS_PAD_BUTTON_RIGHT) change(r, 1);
+        else if (pressed & ORBIS_PAD_BUTTON_CROSS) {
+            if (r.action) r.action();
+            else change(r, 1);
+        }
+    }
+    revision++;
+}
+
+void row_text(char *out, size_t size) {
+    const Tab &t = TABS[s_tab];
+    if (!g_menu_open.load()) {
+        snprintf(out, size, "Kyas Hub: menu closed");
+    } else if (!t.count) {
+        snprintf(out, size, "Kyas Hub [%s]\nEngine: %s\nOverlay: %s", t.name, ue3::status(), plat_overlay_status());
     } else {
-        ImGui::TextColored(COL_RED, "STATUS: INACTIVE");
-    }
-
-    ImGui::Spacing();
-    ImGui::Separator();
-    ImGui::Spacing();
-
-    // Model selection
-    ImGui::Text("Bot Model:");
-    ImGui::Combo("##model", &s_bot_model_idx, BOT_MODELS, NUM_BOT_MODELS);
-
-    if (s_bot_model_idx == 0) {
-        ImGui::TextColored(COL_DIM, "Using built-in rule-based bot logic.");
-        ImGui::TextColored(COL_DIM, "Place MODEL.bin in /data/KyasHub/models/ for neural bot.");
-    }
-
-    ImGui::Spacing();
-    ImGui::Separator();
-    ImGui::Spacing();
-
-    // Bot behavior
-    ImGui::Text("Behavior:");
-    ImGui::Checkbox("Aerials", &g_config.bot_aerial);
-    ImGui::Checkbox("Speed Flip Kickoffs", &g_config.bot_speedflip);
-
-    ImGui::Spacing();
-
-    ImGui::SliderFloat("Aggression", &g_config.bot_aggression, 0.0f, 1.0f);
-    ImGui::SliderFloat("Reaction Delay", &g_config.bot_reaction_delay, 0.0f, 0.5f, "%.3fs");
-
-    ImGui::Spacing();
-    ImGui::Separator();
-    ImGui::Spacing();
-
-    ImGui::Text("Advanced:");
-    ImGui::Checkbox("Advanced Mechanics", &g_config.bot_advanced_mechanics);
-    ImGui::TextColored(COL_DIM, "  Wave Dash, Air Dribble, Flip Reset");
-
-    ImGui::Spacing();
-    ImGui::TextColored(COL_DIM,
-        "Aggression: 0 = defensive, 1 = full send");
-    ImGui::TextColored(COL_DIM,
-        "Reaction delay: adds human-like latency (0 = instant)");
-}
-
-// ---- Tab: Splitscreen ---------------------------------------------------
-
-static void draw_tab_splitscreen() {
-    ImGui::Checkbox("Splitscreen Enabled", &g_config.split_p2_enabled);
-
-    if (g_config.split_p2_enabled) {
-        ImGui::TextColored(COL_YELLOW, "Faking second controller via scePad hooks");
-        ImGui::TextColored(COL_DIM, "Bot plays as Player 2 in local/private matches.");
-    } else {
-        ImGui::TextColored(COL_DIM, "Bot controls your car directly.");
+        char v[24];
+        format(t.rows[s_row], v, sizeof(v));
+        snprintf(out, size, "Kyas Hub [%s]\n%s: %s", t.name, t.rows[s_row].name, v);
     }
 }
 
-// ---- Tab: Visuals -------------------------------------------------------
+// ---- Drawing ---------------------------------------------------------------
 
-static void draw_tab_visuals() {
-    ImGui::Text("Overlay:");
-    ImGui::Checkbox("Show HUD", &g_config.hud_visible);
-    ImGui::SliderFloat("HUD Opacity", &g_config.hud_alpha, 0.1f, 1.0f);
+static constexpr uint32_t BG = 0xFF14131A, ROW = 0xFF25232E, HEAD = 0xFF0C0B10, TEXT = 0xFFF2F0F7, DIM = 0xFF8F8A99;
+static constexpr uint32_t GREEN = 0xFF4CE070, RED = 0xFFF05050;
+static constexpr uint32_t ACCENTS[4] = {0xFF6B8FFF, 0xFFE0529C, 0xFF35C98A, 0xFFF0A030};
 
-    ImGui::Spacing();
-    ImGui::Separator();
-    ImGui::Spacing();
-
-    ImGui::Text("Menu:");
-    ImGui::SliderFloat("Menu Opacity", &g_config.menu_alpha, 0.3f, 1.0f);
-
-    ImGui::Spacing();
-    ImGui::Separator();
-    ImGui::Spacing();
-
-    ImGui::Text("Performance:");
-    ImGui::Checkbox("120 FPS Unlock", &g_config.fps_unlock);
-    if (g_config.fps_unlock) {
-        ImGui::TextColored(COL_YELLOW, "Requires PS4 Pro + compatible display");
-    }
+static void right_text(const canvas_t *c, int right, int y, const char *s, uint32_t col) {
+    draw_text(c, right - (int)strlen(s) * char_w(c), y, s, col);
 }
 
-// ---- Tab: Item Changer --------------------------------------------------
-
-static void draw_tab_items() {
-    ImGui::Checkbox("Item Changer Enabled", &g_config.items_enabled);
-
-    if (g_config.items_enabled) {
-        ImGui::TextColored(COL_DIM, "Client-side only. Other players see default items.");
-
-        ImGui::Spacing();
-        ImGui::Separator();
-        ImGui::Spacing();
-
-        ImGui::Text("Car Body:");
-        ImGui::SliderInt("Body ID", &g_config.body_id, 0, 5000);
-
-        ImGui::Text("Decal:");
-        ImGui::SliderInt("Decal ID", &g_config.decal_id, 0, 5000);
-
-        ImGui::Text("Wheels:");
-        ImGui::SliderInt("Wheel ID", &g_config.wheel_id, 0, 5000);
-
-        ImGui::Text("Boost:");
-        ImGui::SliderInt("Boost ID", &g_config.boost_trail_id, 0, 5000);
-
-        ImGui::Text("Topper:");
-        ImGui::SliderInt("Topper ID", &g_config.topper_id, 0, 5000);
-
-        ImGui::Text("Antenna:");
-        ImGui::SliderInt("Antenna ID", &g_config.antenna_id, 0, 5000);
-
-        ImGui::Text("Trail:");
-        ImGui::SliderInt("Trail ID", &g_config.trail_id, 0, 5000);
-
-        ImGui::Text("Goal Explosion:");
-        ImGui::SliderInt("GE ID", &g_config.goal_explosion_id, 0, 5000);
-
-        ImGui::Spacing();
-        ImGui::TextColored(COL_DIM,
-            "Look up item IDs at rl.insider.gg/items");
+static void info(const canvas_t *c, int x, int y, int line) {
+    char b[96];
+    const MatchState &m = g_match;
+    auto put = [&](uint32_t col) { draw_text(c, x, y, b, col); y += line; };
+    snprintf(b, sizeof(b), "Engine:  %s", ue3::status());                put(ue3::ready() ? GREEN : RED);
+    snprintf(b, sizeof(b), "Match:   %s", m.is_match_live ? "live" : "none"); put(m.is_match_live ? GREEN : DIM);
+    snprintf(b, sizeof(b), "Cars:    %d  own: %d  team: %d", m.car_count, m.local_car_idx, m.local_team); put(TEXT);
+    snprintf(b, sizeof(b), "Ball:    %.0f %.0f %.0f", (double)m.ball.position.x, (double)m.ball.position.y, (double)m.ball.position.z); put(TEXT);
+    if (m.local_car_idx >= 0) {
+        const CarState &s = m.cars[m.local_car_idx];
+        snprintf(b, sizeof(b), "Car:     %.0f %.0f %.0f", (double)s.position.x, (double)s.position.y, (double)s.position.z); put(TEXT);
+        snprintf(b, sizeof(b), "Speed:   %.0f  boost: %.0f%%  %s", (double)s.velocity.length(), (double)s.boost_amount * 100, s.on_ground ? "ground" : "air"); put(TEXT);
     }
+    snprintf(b, sizeof(b), "Action:  %s", bot::action_name()); put(TEXT);
 }
 
-// ---- Tab: Profiles ------------------------------------------------------
+static void draw_menu(const canvas_t *c) {
+    const int s = c->scale, w = 300 * s, h = 190 * s, x = (c->width - w) / 2, y = (c->height - h) / 2;
+    const uint32_t accent = ACCENTS[g_config.menu_accent & 3];
+    const int tab = s_tab, row = s_row;
+    const Tab &t = TABS[tab];
 
-static void draw_tab_profiles() {
-    ImGui::Text("Active Profile: %d", g_config.active_profile);
+    draw_fill(c, x, y, w, 18 * s, HEAD);
+    draw_text(c, x + 6 * s, y + 6 * s, "KYAS HUB", accent);
+    right_text(c, x + w - 6 * s, y + 6 * s, "v" KYAS_VERSION, DIM);
+    const int tw = w / TAB_COUNT;
+    for (int i = 0; i < TAB_COUNT; i++) {
+        draw_fill(c, x + i * tw, y + 18 * s, tw, 15 * s, i == tab ? accent : ROW);
+        draw_text(c, x + i * tw + 6 * s, y + 22 * s, TABS[i].name, i == tab ? HEAD : TEXT);
+    }
+    draw_fill(c, x, y + 33 * s, w, h - 33 * s, BG);
 
-    ImGui::Spacing();
-
-    for (int i = 0; i < KYAS_MAX_PROFILES; i++) {
-        char label[64];
-        snprintf(label, sizeof(label), "Profile %d##prof%d", i, i);
-
-        if (ImGui::Button(label)) {
-            g_config.active_profile = i;
-            kyas::config::load_profile(i);
+    int ry = y + 38 * s;
+    if (!t.count) info(c, x + 8 * s, ry, 13 * s);
+    for (int i = 0; i < t.count; i++, ry += 15 * s) {
+        const Row &r = t.rows[i];
+        char v[24];
+        format(r, v, sizeof(v));
+        draw_fill(c, x + 4 * s, ry, w - 8 * s, 13 * s, ROW);
+        if (r.type == Type::Float) {
+            const float f = (*(float *)r.value - r.lo) / (r.hi - r.lo);
+            draw_fill(c, x + 4 * s, ry + 11 * s, (int)((float)(w - 8 * s) * f), 2 * s, accent);
         }
-
-        if (i == g_config.active_profile) {
-            ImGui::SameLine();
-            ImGui::TextColored(COL_GREEN, "<< active");
-        }
+        draw_text(c, x + 9 * s, ry + 3 * s, r.name, TEXT);
+        const uint32_t col = r.type == Type::Toggle ? (*(bool *)r.value ? GREEN : DIM) : r.type == Type::Action ? DIM : TEXT;
+        right_text(c, x + w - 9 * s, ry + 3 * s, v, col);
+        if (i == row) draw_frame(c, x + 4 * s, ry, w - 8 * s, 13 * s, accent);
     }
-
-    ImGui::Spacing();
-    ImGui::Separator();
-    ImGui::Spacing();
-
-    if (ImGui::Button("Save Current Profile")) {
-        kyas::config::save_profile(g_config.active_profile);
-    }
-
-    ImGui::SameLine();
-
-    if (ImGui::Button("Reset to Defaults")) {
-        kyas::config::reset_defaults();
-    }
+    draw_text(c, x + 6 * s, y + h - 11 * s, "D-pad: change  X: select  L1/R1: tab  O: close", DIM);
 }
 
-// ---- Tab: Data Log ------------------------------------------------------
-
-static void draw_tab_datalog() {
-    ImGui::Checkbox("Data Logging", &g_config.datalog_enabled);
-
-    if (g_config.datalog_enabled) {
-        ImGui::TextColored(COL_GREEN, "LOGGING ACTIVE");
-        ImGui::TextColored(COL_DIM, "Writing ~2 snapshots/sec during matches");
-    } else {
-        ImGui::TextColored(COL_DIM, "Enable to record match data for analysis.");
-    }
-
-    ImGui::Spacing();
-    ImGui::Separator();
-    ImGui::Spacing();
-
-    // File info
-    int64_t sz = kyas::datalog::file_size();
-    if (sz > 0) {
-        if (sz > 1024 * 1024)
-            ImGui::Text("Log size: %.1f MiB", (float)sz / (1024.0f * 1024.0f));
-        else if (sz > 1024)
-            ImGui::Text("Log size: %.1f KiB", (float)sz / 1024.0f);
-        else
-            ImGui::Text("Log size: %lld bytes", (long long)sz);
-    } else {
-        ImGui::TextColored(COL_DIM, "No log file yet.");
-    }
-
-    ImGui::Spacing();
-
-    ImGui::Text("File: /data/KyasHub/kyas_datalog.txt");
-    ImGui::TextColored(COL_DIM, "FTP this file and send to Electus for analysis.");
-
-    ImGui::Spacing();
-    ImGui::Separator();
-    ImGui::Spacing();
-
-    if (ImGui::Button("Dump Snapshot Now")) {
-        kyas::datalog::dump_now();
-    }
-    ImGui::TextColored(COL_DIM, "  Writes one snapshot regardless of toggle.");
-
-    ImGui::Spacing();
-
-    if (ImGui::Button("Clear Log File")) {
-        kyas::datalog::clear();
-    }
-    ImGui::TextColored(COL_DIM, "  Deletes the log and starts fresh.");
-
-    ImGui::Spacing();
-    ImGui::Separator();
-    ImGui::Spacing();
-
-    ImGui::TextColored(COL_ACCENT, "What gets logged:");
-    ImGui::BulletText("Ball: position, velocity, angular velocity");
-    ImGui::BulletText("All cars: position, velocity, rotation, boost");
-    ImGui::BulletText("Flags: on_ground, jump, supersonic, demolished");
-    ImGui::BulletText("Camera: location, rotation, FOV");
-    ImGui::BulletText("Score, overtime, game time, bot config");
-}
-
-// ---- Tab: Info ----------------------------------------------------------
-
-static void draw_tab_info() {
-    ImGui::TextColored(COL_TITLE, "Kyas Hub v" KYAS_VERSION);
-    ImGui::Spacing();
-
-    ImGui::Text("PS4 Rocket League Bot (GoldHEN SPRX)");
-    ImGui::Spacing();
-
-    ImGui::BulletText("Toggle Menu: L3 + R3");
-    ImGui::BulletText("Config: /data/GoldHEN/kyas_cfg.bin");
-    ImGui::BulletText("Logs: /data/KyasHub/");
-    ImGui::Spacing();
-
-    ImGui::Separator();
-    ImGui::Spacing();
-
-    ImGui::TextColored(COL_DIM, "Match State:");
-    if (g_match.is_match_live) {
-        ImGui::TextColored(COL_GREEN, "  In Match%s", g_match.is_overtime ? " (OT)" : "");
-        ImGui::Text("  Score: %d - %d", g_match.score_blue, g_match.score_orange);
-        ImGui::Text("  Cars: %d / Ball Z: %.0f", g_match.car_count, g_match.ball.position.z);
-        ImGui::Text("  Game Time: %.1fs", g_match.game_time);
-        if (g_match.local_car_idx >= 0) {
-            const auto& lc = g_match.cars[g_match.local_car_idx];
-            ImGui::Text("  Local: Team %d / Boost %.0f%%",
-                        lc.team_index, lc.boost_amount * 100.0f);
-            ImGui::Text("  Pos: %.0f, %.0f, %.0f",
-                        lc.position.x, lc.position.y, lc.position.z);
-            float spd = sqrtf(lc.velocity.x*lc.velocity.x +
-                              lc.velocity.y*lc.velocity.y +
-                              lc.velocity.z*lc.velocity.z);
-            ImGui::Text("  Speed: %.0f%s", spd, lc.is_supersonic ? " [SS]" : "");
-        }
-        if (g_match.camera.is_valid)
-            ImGui::TextColored(COL_GREEN, "  Camera: OK (FOV %.0f)", g_match.camera.fov);
-        else
-            ImGui::TextColored(COL_RED, "  Camera: not found");
-    } else {
-        ImGui::TextColored(COL_RED, "  Not in match");
-    }
-
-    ImGui::Spacing();
-    ImGui::Text("  UE3 Engine:");
-    ImGui::TextColored(COL_DIM, "  GNames/GObjects: runtime scan");
-    ImGui::TextColored(COL_DIM, "  Class discovery: runtime probe");
-}
-
-// ---- Main draw entry ----------------------------------------------------
-
-void draw() {
-    if (!g_menu_open.load()) return;
-
-    float menu_w = 520.0f;
-    float menu_h = 480.0f;
-
-    // Center on screen (default 1920x1080)
-    float pos_x = (1920.0f - menu_w) * 0.5f;
-    float pos_y = (1080.0f - menu_h) * 0.5f;
-
-    float pos[2] = {pos_x, pos_y};
-    float size[2] = {menu_w, menu_h};
-
-    ImGui::SetNextWindowPos(pos, 1 /*ImGuiCond_Once*/);
-    ImGui::SetNextWindowSize(size, 1 /*ImGuiCond_Once*/);
-    ImGui::SetNextWindowBgAlpha(g_config.menu_alpha);
-
-    uint32_t flags = (1 << 5); // NoScrollbar
-    if (!ImGui::Begin("Kyas Hub##main", nullptr, flags)) {
-        ImGui::End();
-        return;
-    }
-
-    draw_header();
-
-    if (ImGui::BeginTabBar("##tabs")) {
-
-        if (ImGui::BeginTabItem("Bot")) {
-            draw_tab_bot();
-            ImGui::EndTabItem();
-        }
-
-        if (ImGui::BeginTabItem("Split")) {
-            draw_tab_splitscreen();
-            ImGui::EndTabItem();
-        }
-
-        if (ImGui::BeginTabItem("Visuals")) {
-            draw_tab_visuals();
-            ImGui::EndTabItem();
-        }
-
-        if (ImGui::BeginTabItem("Items")) {
-            draw_tab_items();
-            ImGui::EndTabItem();
-        }
-
-        if (ImGui::BeginTabItem("Profiles")) {
-            draw_tab_profiles();
-            ImGui::EndTabItem();
-        }
-
-        if (ImGui::BeginTabItem("Log")) {
-            draw_tab_datalog();
-            ImGui::EndTabItem();
-        }
-
-        if (ImGui::BeginTabItem("Info")) {
-            draw_tab_info();
-            ImGui::EndTabItem();
-        }
-
-        ImGui::EndTabBar();
-    }
-
-    ImGui::End();
-}
-
-void init() {
-    // Menu starts closed
-    g_menu_open.store(false);
-}
-
-void shutdown() {
-    g_menu_open.store(false);
+static void draw_hud(const canvas_t *c) {
+    const int s = c->scale;
+    char b[64];
+    snprintf(b, sizeof(b), "Kyas Hub  bot %s  %s", g_config.bot_enabled ? "ON" : "OFF",
+             !ue3::ready() ? "no engine" : g_match.is_match_live ? bot::action_name() : "no match");
+    draw_fill(c, 8 * s, 8 * s, (int)strlen(b) * char_w(c) + 8 * s, 13 * s, HEAD);
+    draw_text(c, 12 * s, 11 * s, b, g_config.bot_enabled ? GREEN : TEXT);
 }
 
 } // namespace kyas::menu
+
+extern "C" int kyas_draw_wanted(void) { return kyas::g_menu_open.load() || kyas::g_config.hud_visible; }
+extern "C" void kyas_draw(const canvas_t *c) {
+    if (kyas::g_menu_open.load()) kyas::menu::draw_menu(c);
+    else if (kyas::g_config.hud_visible) kyas::menu::draw_hud(c);
+}

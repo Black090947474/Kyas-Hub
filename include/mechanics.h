@@ -82,6 +82,7 @@ void init();
 // direction: -1.0 for left diagonal, +1.0 for right diagonal
 bool can_speed_flip(const CarState& car); // grounded, low speed
 void begin_speed_flip(float direction);
+void begin_front_dodge();                 // same sequence, straight and without the cancel
 BotInput tick_speed_flip(const CarState& car, float dt);
 bool speed_flip_active();
 void abort_speed_flip();

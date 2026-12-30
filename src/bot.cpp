@@ -24,7 +24,6 @@ namespace kyas::bot {
 // ---- Field constants (still used for direct checks) ---------------------
 
 static constexpr float GOAL_Y_ABS     = 5120.0f;
-static constexpr float SUPERSONIC_SPD  = 2200.0f;
 
 // ---- Helpers ------------------------------------------------------------
 
@@ -38,8 +37,9 @@ static float absf(float v) { return v < 0 ? -v : v; }
 
 // ---- State --------------------------------------------------------------
 
-static bool  s_enabled = false;
 static float s_reaction_timer = 0.0f; // counts down reaction delay
+static BotInput s_last = {};
+static std::atomic<int> s_action{0};
 
 // ---- Kickoff speed flip logic -------------------------------------------
 
@@ -90,20 +90,14 @@ static BotInput decide(const MatchState& match, float dt) {
         mechanics::detect_flip_reset(car, ball, dt);
     }
 
-    // ---- Reaction delay ----
-    if (g_config.bot_reaction_delay > 0.001f) {
-        s_reaction_timer -= dt;
-        if (s_reaction_timer > 0.0f) {
-            // During reaction delay: just coast forward
-            out.throttle = 1.0f;
-            return out;
-        }
-        // Reset for next decision
-        s_reaction_timer = g_config.bot_reaction_delay;
-    }
+    // ---- Reaction delay: keep the last decision until the timer runs out ----
+    s_reaction_timer -= dt;
+    if (g_config.bot_reaction_delay > 0.001f && s_reaction_timer > 0.0f) return s_last;
+    s_reaction_timer = g_config.bot_reaction_delay;
 
     // ---- Run the utility planner ----
     planner::PlanResult plan = planner::plan(match, g_config);
+    s_action.store((int)plan.best_action);
 
     // ---- Pre-action: check for mechanic triggers ----
 
@@ -177,38 +171,55 @@ static BotInput decide(const MatchState& match, float dt) {
     }
 
     // ---- Default: execute the planner's output ----
+    if (plan.use_dodge && car.on_ground) {
+        const float dx = plan.target_pos.x - car.position.x, dy = plan.target_pos.y - car.position.y;
+        const float d = sqrtf(dx * dx + dy * dy);
+        // Two jumps in 0.14 s: start early enough for the current speed.
+        if (d < 200.0f + len3v(car.velocity) * 0.2f && ball.position.z < 250.0f &&
+            absf(planner::angle_to(car.position, car.rotation.yaw, plan.target_pos)) < 0.3f) {
+            mechanics::begin_front_dodge();
+            return mechanics::tick_speed_flip(car, dt);
+        }
+    }
     out = planner::execute_plan(plan, car, dt);
-    out.valid = true;
 
     return out;
 }
 
 // ---- Public API ---------------------------------------------------------
 
-void init() {
-    s_enabled = false;
-    s_reaction_timer = 0.0f;
-
+static void reset() {
     aerial::init();
     mechanics::init();
-
-    s_enabled = true;
+    s_reaction_timer = 0.0f;
+    s_last = {};
+    s_action.store(0);
+    pad::clear_bot_input();
 }
+
+void init()     { reset(); }
+void shutdown() { reset(); }
 
 void tick(float dt) {
-    if (!s_enabled || !g_config.bot_enabled) return;
-    if (!g_match.is_match_live) {
-        kyas::pad::clear_bot_input();
+    static bool idle = true;
+    const bool run = g_config.bot_enabled && g_match.is_match_live && g_match.round_active &&
+                     !g_menu_open.load() && !pad::human_active() &&
+                     !g_match.cars[g_match.local_car_idx].is_demolished;
+    if (!run) {
+        if (!idle) reset();
+        idle = true;
         return;
     }
-
-    BotInput input = decide(g_match, dt);
-    kyas::pad::set_bot_input(input);
+    idle = false;
+    s_last = decide(g_match, dt);
+    s_last.valid = true;
+    pad::set_bot_input(s_last);
 }
 
-void shutdown() {
-    s_enabled = false;
-    kyas::pad::clear_bot_input();
+const char *action_name() {
+    static const char *const names[] = {"-", "Chase", "Shoot", "Clear", "Boost", "Rotate", "Shadow", "Demo", "Aerial", "Kickoff"};
+    const int a = s_action.load();
+    return a >= 0 && a < (int)planner::Action::COUNT ? names[a] : "-";
 }
 
 } // namespace kyas::bot

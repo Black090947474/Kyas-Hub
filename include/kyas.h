@@ -10,14 +10,11 @@
 #include <cmath>
 #include <atomic>
 
-// ---- PS4 / Orbis forward types -------------------------------------------
-using SceKernelModule = int32_t;
 
 // ---- Build info -----------------------------------------------------------
-#define KYAS_VERSION       "2.0.0"
+#define KYAS_VERSION       "3.0.0"
 #define KYAS_NAME          "Kyas Hub"
 #define KYAS_DATA_DIR      "/data/KyasHub/"
-#define KYAS_MODEL_DIR     KYAS_DATA_DIR "models/"
 #define KYAS_CFG_PATH      "/data/GoldHEN/kyas_cfg.bin"
 #define KYAS_PROFILE_FMT   "/data/GoldHEN/kyas_profile_%d.bin"
 #define KYAS_MAX_PROFILES  4
@@ -49,7 +46,7 @@ struct Vec3 {
 };
 
 struct Rotator {
-    float pitch, yaw, roll;  // degrees or UE3 unreal units — context-dependent
+    float pitch, yaw, roll;  // radians; UE3 axes: X forward, Y right, Z up
 };
 
 struct Quat {
@@ -121,6 +118,7 @@ struct MatchState {
     int       local_car_idx;  // index into cars[]
     int       local_team;     // 0 = blue, 1 = orange
     bool      is_match_live;
+    bool      round_active;   // false during the countdown and replays, if the game tells
     float     game_time;      // seconds
     int       score_blue;
     int       score_orange;
@@ -131,10 +129,10 @@ struct MatchState {
 
 struct BotInput {
     float throttle;   // -1.0 .. 1.0
-    float steer;      // -1.0 .. 1.0
-    float pitch;      // -1.0 .. 1.0  (analog stick Y when aerial)
-    float yaw;        // -1.0 .. 1.0  (analog stick X when aerial)
-    float roll;       // -1.0 .. 1.0  (L1/R1 mapped)
+    float steer;      // -1 left .. 1 right, on the ground
+    float pitch;      // -1 nose down / forward flip .. 1 nose up
+    float yaw;        // -1 left .. 1 right, in the air
+    float roll;       // -1 left .. 1 right, sent as Square + left stick
     bool  jump;
     bool  boost;
     bool  handbrake;
@@ -144,73 +142,47 @@ struct BotInput {
 // ---- Config / Settings ---------------------------------------------------
 
 struct KyasConfig {
-    // General
-    bool  menu_visible;
-    bool  hud_visible;
-    float hud_alpha;
+    bool  hud_visible;             // status line in the corner (costs frame rate while drawn)
+    int   menu_accent;             // colour index
 
-    // Bot
     bool  bot_enabled;
-    int   bot_model_index;         // which model slot to use
-    float bot_pause_duration;      // seconds after human input touch
-    bool  bot_auto_pause;          // pause on any human input
-    float bot_aggression;          // 0.0 (passive) — 1.0 (hyper-aggressive)
-    float bot_reaction_delay;      // seconds of artificial delay (0 = instant)
-    bool  bot_aerial;              // allow aerial attempts
-    bool  bot_speedflip;           // allow speed flip on kickoff
+    bool  bot_auto_pause;          // your own input takes over for bot_pause_duration
+    float bot_pause_duration;      // seconds
+    float bot_aggression;          // 0.0 - 1.0
+    float bot_reaction_delay;      // seconds, 0 = every tick
+    bool  bot_aerial;
+    bool  bot_speedflip;
     bool  bot_advanced_mechanics;  // wave dash, air dribble, flip reset
 
-    // Splitscreen
-    int   split_pad_mask;          // bitmask of pads the bot controls (bit 0 = P1, etc.)
-    bool  split_p2_enabled;
-    bool  split_p3_enabled;
-
-    // Visual
-    float menu_alpha;              // menu window opacity
-    bool  fps_unlock;              // 120 Hz mode
-    bool  boost_hud;               // show boost amount overlay
-
-    // Item changer (cosmetics)
-    bool  items_enabled;
-    int   body_id;
-    int   decal_id;
-    int   wheel_id;
-    int   boost_trail_id;
-    int   topper_id;
-    int   antenna_id;
-    int   paint_id;
-    int   trail_id;
-    int   goal_explosion_id;
-
-    // Data Logger
-    bool  datalog_enabled;             // write match snapshots to file
-
-    // Profile
+    bool  datalog_enabled;
     int   active_profile;
-
-    uint32_t checksum;             // simple validation
 };
 
-// ---- Forward declarations for subsystems ---------------------------------
-namespace hooks   { void init(); void shutdown(); }
-namespace memory  { /* header-only, see memory.h */ }
-namespace ue3     { void init(); void shutdown(); void tick(); }
-namespace overlay { void init(); void shutdown(); }
-namespace pad     { void init(); void shutdown(); void set_bot_input(const BotInput& input); void clear_bot_input(); }
-namespace bot     { void init(); void shutdown(); void tick(float dt); }
-namespace menu    { void init(); void shutdown(); void draw(); }
-namespace config  { void init(); void load(); void save(); void load_profile(int idx); void save_profile(int idx); KyasConfig& get(); }
-namespace features  { void init(); void shutdown(); }
-namespace physics   { /* see physics.h */ }
-namespace planner   { /* see planner.h */ }
-namespace aerial    { void init(); }
-namespace mechanics { void init(); }
-namespace datalog   { void init(); void shutdown(); void tick(); }
+// ---- Subsystems ----------------------------------------------------------
+namespace ue3 {
+void init(); void tick();
+bool ready(); const char *status(); size_t report(char *out, size_t size);
+}
+namespace pad {
+void set_bot_input(const BotInput &input); void clear_bot_input();
+bool human_active();
+}
+namespace bot  { void init(); void shutdown(); void tick(float dt); const char *action_name(); }
+namespace menu {
+void input(uint32_t pressed, uint32_t held, uint64_t now_us);
+void row_text(char *out, size_t size);          // current row, for the notification fallback
+extern std::atomic<int> revision;               // changes with every menu action
+}
+namespace config {
+void init(); bool load(); bool save(); void reset_defaults();
+bool load_profile(int idx); bool save_profile(int idx);
+}
 
 // ---- Global state --------------------------------------------------------
 extern MatchState    g_match;
 extern KyasConfig    g_config;
 extern std::atomic<bool> g_running;
 extern std::atomic<bool> g_menu_open;
+extern std::atomic<bool> g_quick_toggle;   // the bot was switched without the menu
 
 } // namespace kyas

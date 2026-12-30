@@ -1,79 +1,47 @@
-# ============================================================================
-#  Kyas Hub — PS4 GoldHEN SPRX Plugin
-#  Requires: OpenOrbis SDK  (set OO_PS4_TOOLCHAIN env var)
-# ============================================================================
-
+# Kyas Hub - needs clang, lld, OO_PS4_TOOLCHAIN and a built GoldHEN_Plugins_SDK (GOLDHEN_SDK)
+ifeq ($(filter clean test,$(MAKECMDGOALS)),)
 ifndef OO_PS4_TOOLCHAIN
-  $(error OO_PS4_TOOLCHAIN is not set — point it at your OpenOrbis SDK root)
+$(error OO_PS4_TOOLCHAIN is not set)
+endif
+ifndef GOLDHEN_SDK
+$(error GOLDHEN_SDK is not set)
+endif
 endif
 
-# ---- toolchain ----------------------------------------------------------
-CC      := $(OO_PS4_TOOLCHAIN)/bin/linux/clang
-CXX     := $(OO_PS4_TOOLCHAIN)/bin/linux/clang++
-LD      := $(OO_PS4_TOOLCHAIN)/bin/linux/ld.lld
-OBJCOPY := $(OO_PS4_TOOLCHAIN)/bin/linux/llvm-objcopy
-CREATE_LIB := $(OO_PS4_TOOLCHAIN)/bin/linux/create-fself
+OUT    := kyas_hub.sprx
+BUILD  := build
+FSELF  := $(OO_PS4_TOOLCHAIN)/bin/linux/create-fself
+OBJS   := $(patsubst src/%,$(BUILD)/%.o,$(wildcard src/*.c src/*.cpp))
+LIBS   := -lSceLibcInternal -lGoldHEN_Hook -lkernel -lSceSysmodule -lScePad -lSceUserService
 
-# ---- project ------------------------------------------------------------
-TARGET   := kyas_hub
-OUT_DIR  := build
-SRC_DIR  := src
-INC_DIR  := include
-IMGUI_DIR := third_party/imgui
+FLAGS  := --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables -O2 -Wall -Wextra -Wno-unused-parameter \
+          -isysroot $(OO_PS4_TOOLCHAIN) -Iinclude -D_GNU_SOURCE
+CINC   := -isystem $(OO_PS4_TOOLCHAIN)/include -isystem $(GOLDHEN_SDK)/include
+CXXF   := -std=c++20 -fno-exceptions -fno-rtti -fno-threadsafe-statics -isystem $(OO_PS4_TOOLCHAIN)/include/c++/v1
 
-# ---- sources ------------------------------------------------------------
-SRCS := $(wildcard $(SRC_DIR)/*.cpp)
-IMGUI_SRCS := $(IMGUI_DIR)/imgui.cpp          \
-              $(IMGUI_DIR)/imgui_draw.cpp      \
-              $(IMGUI_DIR)/imgui_tables.cpp    \
-              $(IMGUI_DIR)/imgui_widgets.cpp
+$(OUT): $(OBJS)
+	ld.lld $(GOLDHEN_SDK)/build/crtprx.o $(OBJS) -o $(BUILD)/kyas_hub.elf -m elf_x86_64 -pie \
+	  --script $(OO_PS4_TOOLCHAIN)/link.x -e _init --eh-frame-hdr \
+	  -L$(OO_PS4_TOOLCHAIN)/lib -L$(GOLDHEN_SDK) $(LIBS)
+	$(FSELF) -in=$(BUILD)/kyas_hub.elf -out=$(BUILD)/kyas_hub.oelf --lib=$@ --paid 0x3800000000000011
 
-OBJS := $(patsubst %.cpp,$(OUT_DIR)/%.o,$(notdir $(SRCS) $(notdir $(IMGUI_SRCS))))
+$(BUILD)/%.c.o: src/%.c $(wildcard include/*.h) | $(BUILD)
+	clang $(FLAGS) $(CINC) -c -o $@ $<
 
-# ---- flags ---------------------------------------------------------------
-COMMON_FLAGS := -target x86_64-pc-freebsd12-elf           \
-                -fPIC -funwind-tables -fuse-init-array     \
-                -isysroot $(OO_PS4_TOOLCHAIN)/target       \
-                -isystem $(OO_PS4_TOOLCHAIN)/target/include \
-                -I$(INC_DIR) -I$(IMGUI_DIR)                \
-                -DKYAS_HUB
+$(BUILD)/%.cpp.o: src/%.cpp $(wildcard include/*.h) | $(BUILD)
+	clang++ $(FLAGS) $(CXXF) $(CINC) -c -o $@ $<
 
-CXXFLAGS := $(COMMON_FLAGS) -std=c++20 -fno-exceptions -fno-rtti \
-            -Wall -Wextra -Wno-unused-parameter -O2
-
-LDFLAGS := -m elf_x86_64 -pie --script $(OO_PS4_TOOLCHAIN)/link.x \
-           --eh-frame-hdr -z max-page-size=0x4000                   \
-           -L$(OO_PS4_TOOLCHAIN)/target/lib
-
-LIBS := -lc -lkernel -lc++ -lSceSystemService -lScePad \
-        -lSceUserService -lSceVideoOut -lSceSysmodule   \
-        -lSceGnmDriver -lSceNet -lSceSsl -lSceHttp
-
-# ---- rules ---------------------------------------------------------------
-.PHONY: all clean
-
-all: $(OUT_DIR)/$(TARGET).sprx
-
-$(OUT_DIR)/$(TARGET).sprx: $(OUT_DIR)/$(TARGET).oelf
-	$(CREATE_LIB) --paid 0x3800000000000011 --out $@ $<
-
-$(OUT_DIR)/$(TARGET).oelf: $(OUT_DIR)/$(TARGET).elf
-	$(OBJCOPY) --input-target=elf64-x86-64 --output-target=elf64-x86-64-freebsd \
-	           --set-section-flags .bss=alloc,load,contents $< $@
-
-$(OUT_DIR)/$(TARGET).elf: $(OBJS)
-	$(LD) $(LDFLAGS) -o $@ $(OBJS) $(LIBS)
-
-# source files
-$(OUT_DIR)/%.o: $(SRC_DIR)/%.cpp | $(OUT_DIR)
-	$(CXX) $(CXXFLAGS) -c $< -o $@
-
-# imgui files
-$(OUT_DIR)/%.o: $(IMGUI_DIR)/%.cpp | $(OUT_DIR)
-	$(CXX) $(CXXFLAGS) -c $< -o $@
-
-$(OUT_DIR):
+$(BUILD):
 	mkdir -p $@
 
+# Runs on the PC: engine calibration against a synthetic UE3 heap, plus bot logic.
+test:
+	mkdir -p $(BUILD)
+	g++ -std=c++20 -g -O1 -fsanitize=address,undefined -Wall -Iinclude tests/test_core.cpp src/reflect.cpp \
+	  src/ue3.cpp src/bot.cpp src/planner.cpp src/physics.cpp src/aerial.cpp src/mechanics.cpp -o $(BUILD)/test_core
+	$(BUILD)/test_core
+
 clean:
-	rm -rf $(OUT_DIR)
+	rm -rf $(BUILD) $(OUT)
+
+.PHONY: clean test

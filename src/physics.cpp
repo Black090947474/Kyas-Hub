@@ -10,28 +10,8 @@ namespace kyas::physics {
 
 // ---- Math helpers -------------------------------------------------------
 
-static float dot3(const Vec3& a, const Vec3& b) {
-    return a.x * b.x + a.y * b.y + a.z * b.z;
-}
-
 static float len3(const Vec3& v) {
     return sqrtf(v.x * v.x + v.y * v.y + v.z * v.z);
-}
-
-static Vec3 scale3(const Vec3& v, float s) {
-    return {v.x * s, v.y * s, v.z * s};
-}
-
-static Vec3 add3(const Vec3& a, const Vec3& b) {
-    return {a.x + b.x, a.y + b.y, a.z + b.z};
-}
-
-static Vec3 sub3(const Vec3& a, const Vec3& b) {
-    return {a.x - b.x, a.y - b.y, a.z - b.z};
-}
-
-static float clampf(float v, float lo, float hi) {
-    return v < lo ? lo : (v > hi ? hi : v);
 }
 
 static float absf(float v) { return v < 0 ? -v : v; }

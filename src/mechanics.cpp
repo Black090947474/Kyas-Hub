@@ -50,7 +50,11 @@ void init() {
 
 bool can_speed_flip(const CarState& car) {
     float spd = len3(car.velocity);
-    return car.position.z < 25.0f && spd < 1200.0f; // grounded, low speed
+    return car.on_ground && spd < 1200.0f; // grounded, low speed
+}
+
+void begin_front_dodge() {
+    s_flip = {true, FlipPhase::JUMP, 0.0f, 0.0f};
 }
 
 void begin_speed_flip(float direction) {
@@ -66,7 +70,7 @@ BotInput tick_speed_flip(const CarState& car, float dt) {
 
     s_flip.timer += dt;
     out.throttle = 1.0f;
-    out.boost = true;
+    out.boost = s_flip.direction != 0.0f;
 
     switch (s_flip.phase) {
     case FlipPhase::JUMP:
@@ -94,11 +98,10 @@ BotInput tick_speed_flip(const CarState& car, float dt) {
     case FlipPhase::CANCEL:
         // Cancel the flip by holding pitch back
         out.jump = false;
-        out.pitch = 1.0f;  // cancel forward rotation
-        out.boost = true;
+        out.pitch = s_flip.direction != 0.0f ? 1.0f : 0.0f; // only the speed flip cancels
 
         // Done when we land or timeout
-        if (car.position.z < 25.0f && s_flip.timer > 0.5f) {
+        if (car.on_ground && s_flip.timer > 0.5f) {
             s_flip.phase = FlipPhase::DONE;
         }
         if (s_flip.timer > 1.5f) {
@@ -131,9 +134,8 @@ void abort_speed_flip() { s_flip.active = false; }
 // =========================================================================
 
 bool can_wave_dash(const CarState& car) {
-    // Airborne, close to ground, moving forward
-    return car.position.z > 30.0f && car.position.z < 200.0f &&
-           car.velocity.z < -50.0f; // falling
+    return !car.on_ground && car.has_double_jump && car.position.z > 30.0f && car.position.z < 200.0f &&
+           car.velocity.z < -50.0f && absf(car.rotation.roll) < 0.4f && absf(car.rotation.pitch) < 0.5f;
 }
 
 void begin_wave_dash() {
@@ -149,32 +151,21 @@ BotInput tick_wave_dash(const CarState& car, float dt) {
     s_wave.timer += dt;
     out.throttle = 1.0f;
 
+    if (car.on_ground) {          // landed before the dodge
+        s_wave.active = false;
+        return out;
+    }
     switch (s_wave.phase) {
-    case WaveDashPhase::PRE_JUMP:
-        // Tilt nose slightly down for landing angle
-        out.pitch = 0.3f; // nose down a bit
-        if (car.position.z < 80.0f || s_wave.timer > 0.2f) {
-            s_wave.phase = WaveDashPhase::JUMP;
-        }
+    case WaveDashPhase::PRE_JUMP: // nose slightly up so the rear wheels touch first
+        out.pitch = clampf((0.25f - car.rotation.pitch) * 3.0f, -1.0f, 1.0f);
+        if (car.position.z < 45.0f) s_wave.phase = WaveDashPhase::DODGE;
         break;
-
-    case WaveDashPhase::JUMP:
-        out.jump = true;
-        s_wave.phase = WaveDashPhase::DODGE;
-        s_wave.timer = 0.0f; // reset for dodge timing
-        break;
-
     case WaveDashPhase::DODGE:
-        s_wave.timer += dt; // double-count intentional for tight timing
-        if (s_wave.timer > 0.05f) {
-            out.jump = true;
-            out.pitch = -1.0f; // forward dodge into ground
-            s_wave.phase = WaveDashPhase::DONE;
-        }
+        out.jump = true;
+        out.pitch = -1.0f;
+        s_wave.phase = WaveDashPhase::DONE;
         break;
-
-    case WaveDashPhase::DONE:
-    case WaveDashPhase::IDLE:
+    default:
         s_wave.active = false;
         break;
     }
@@ -251,7 +242,7 @@ BotInput tick_air_dribble(const CarState& car, const BallState& ball, float dt) 
             float pitch_err = target_pitch - car.rotation.pitch;
 
             out.yaw = clampf(yaw_err * 2.0f, -1.0f, 1.0f);
-            out.pitch = clampf(-pitch_err * 2.0f, -1.0f, 1.0f);
+            out.pitch = clampf(pitch_err * 2.0f, -1.0f, 1.0f);
 
             // Gentle boost pulses
             out.boost = (dist < 200.0f && absf(yaw_err) < 0.3f);
@@ -288,7 +279,7 @@ BotInput tick_air_dribble(const CarState& car, const BallState& ball, float dt) 
             float pitch_err = target_pitch - car.rotation.pitch;
 
             out.yaw = clampf(yaw_err * 2.5f, -1.0f, 1.0f);
-            out.pitch = clampf(-pitch_err * 2.5f, -1.0f, 1.0f);
+            out.pitch = clampf(pitch_err * 2.5f, -1.0f, 1.0f);
 
             // Boost when below ball to maintain altitude
             float h_dist = len2(err_x, err_y);
@@ -352,18 +343,12 @@ bool detect_flip_reset(const CarState& car, const BallState& ball, float dt) {
 
     if (dist > contact_dist) return false;
 
-    // Check: car upside-down or tilted enough that roof touches ball?
-    // Upside-down: pitch near ±pi OR roll near ±pi
-    // Ball should be BELOW car center (dz < 0 means ball is below)
-    float abs_pitch = absf(car.rotation.pitch);
-    float abs_roll  = absf(car.rotation.roll);
-
-    // Roof contact heuristic: car is inverted enough that the roof faces the ball
-    bool inverted = abs_pitch > 1.5f || abs_roll > 1.5f;
-
-    // Or: ball is roughly below or beside the car center
-    // (all 4 wheels touching = roof is toward ball)
-    if (inverted && dz < 20.0f) {
+    // The wheels must face the ball: car up-vector points away from it.
+    const float cp = cosf(car.rotation.pitch), sp = sinf(car.rotation.pitch);
+    const float cy = cosf(car.rotation.yaw), sy = sinf(car.rotation.yaw);
+    const float cr = cosf(car.rotation.roll), sr = sinf(car.rotation.roll);
+    const Vec3 up = {-(cr * sp * cy + sr * sy), cy * sr - cr * sp * sy, cr * cp};
+    if (dist > 1.0f && (up.x * dx + up.y * dy + up.z * dz) / dist < -0.7f && !car.on_ground) {
         s_freset.has_reset = true;
         return true;
     }

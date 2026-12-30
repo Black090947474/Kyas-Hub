@@ -11,9 +11,6 @@ namespace kyas::planner {
 
 // ---- Helpers ------------------------------------------------------------
 
-static float dot2(float ax, float ay, float bx, float by) {
-    return ax * bx + ay * by;
-}
 static float len2(float x, float y) {
     return sqrtf(x * x + y * y);
 }
@@ -25,7 +22,7 @@ static float clampf(float v, float lo, float hi) {
 }
 static float absf(float v) { return v < 0 ? -v : v; }
 
-static float angle_to(const Vec3& from, float yaw, const Vec3& to) {
+float angle_to(const Vec3& from, float yaw, const Vec3& to) {
     float dx = to.x - from.x;
     float dy = to.y - from.y;
     float a = atan2f(dy, dx) - yaw;
@@ -39,12 +36,14 @@ static float angle_to(const Vec3& from, float yaw, const Vec3& to) {
 static float team_sign(const MatchState& match) {
     if (match.local_car_idx < 0 || match.local_car_idx >= match.car_count)
         return 1.0f;
-    return (match.cars[match.local_car_idx].position.y < 0) ? 1.0f : -1.0f;
+    if (match.local_team == 0) return 1.0f;
+    if (match.local_team == 1) return -1.0f;
+    return match.cars[match.local_car_idx].position.y < 0 ? 1.0f : -1.0f; // team unknown
 }
 
 // ---- Boost pads ---------------------------------------------------------
 
-static constexpr Vec3 BIG_PADS[] = {
+static const Vec3 BIG_PADS[] = {
     {-3072, -4096, 73}, { 3072, -4096, 73},
     {-3584,     0, 73}, { 3584,     0, 73},
     {-3072,  4096, 73}, { 3072,  4096, 73},
@@ -144,10 +143,6 @@ static float score_rotate(const MatchState& m, const CarState& car, float sign) 
 }
 
 static float score_shadow(const MatchState& m, const CarState& car, float sign) {
-    // Shadow: stay between ball and our goal, matching ball's X
-    float our_goal_y = -sign * 5120.0f;
-    float ball_to_goal = absf(m.ball.position.y - our_goal_y);
-
     // Good when ball is in opponent's half and we're not closest
     float ball_in_opp = clampf(m.ball.position.y * sign / 5120.0f, 0.0f, 1.0f);
     float ball_speed = len3v(m.ball.velocity);
@@ -156,21 +151,19 @@ static float score_shadow(const MatchState& m, const CarState& car, float sign) 
     return ball_in_opp * 0.4f + danger * 0.2f;
 }
 
-static float score_demo(const MatchState& m, const CarState& car, float sign) {
-    // Look for opponent near our goal with low boost
-    // Simple heuristic — real implementation would read opponent boost
+static float score_demo(const MatchState& m, const CarState& car) {
+    // Only when already supersonic, with an opponent close and straight ahead.
+    if (!car.is_supersonic || !car.on_ground || car.team_index < 0) return 0.0f;
     float best = 0.0f;
-
     for (int i = 0; i < m.car_count; i++) {
-        if (i == m.local_car_idx) continue; // skip self
-
-        const CarState& opp = m.cars[i];
-        // Is this car on the opposing team? (heuristic: opposite Y half at start)
-        // Without team data, skip demo scoring
-        // TODO: team detection from UE3 PRI
+        const CarState& o = m.cars[i];
+        if (i == m.local_car_idx || o.team_index < 0 || o.team_index == car.team_index || o.is_demolished || !o.on_ground)
+            continue;
+        const float d = len2(o.position.x - car.position.x, o.position.y - car.position.y);
+        if (d < 1500.0f && absf(angle_to(car.position, car.rotation.yaw, o.position)) < 0.25f)
+            best = best > 1.0f - d / 1500.0f ? best : 1.0f - d / 1500.0f;
     }
-
-    return best * 0.3f; // demos are low priority in utility
+    return best * 0.6f;
 }
 
 static float score_aerial(const MatchState& m, const physics::InterceptResult& intercept,
@@ -244,7 +237,7 @@ PlanResult plan(const MatchState& match, const KyasConfig& cfg) {
     s[(int)Action::SHADOW] = {Action::SHADOW,
         score_shadow(match, car, sign) * (0.8f - aggression * 0.3f)};
     s[(int)Action::DEMO] = {Action::DEMO,
-        score_demo(match, car, sign) * aggression};
+        score_demo(match, car) * aggression};
     s[(int)Action::AERIAL] = {Action::AERIAL,
         cfg.bot_aerial ? score_aerial(match, aerial_intercept, car) * aggression : 0.0f};
     s[(int)Action::KICKOFF] = {Action::KICKOFF,
@@ -333,6 +326,20 @@ PlanResult plan(const MatchState& match, const KyasConfig& cfg) {
         result.use_boost = false;
         break;
 
+    case Action::DEMO: {
+        float nearest = 1e9f;
+        for (int i = 0; i < match.car_count; i++) {
+            const CarState& o = match.cars[i];
+            const float d = len2(o.position.x - car.position.x, o.position.y - car.position.y);
+            if (o.team_index >= 0 && o.team_index != car.team_index && !o.is_demolished && d < nearest) {
+                nearest = d;
+                result.target_pos = o.position + o.velocity * (d / 2300.0f);
+            }
+        }
+        result.use_boost = true;
+        break;
+    }
+
     case Action::AERIAL:
         if (aerial_intercept.valid) {
             result.target_pos = aerial_intercept.position;
@@ -371,25 +378,6 @@ BotInput execute_plan(const PlanResult& plan, const CarState& car, float dt) {
         if (dist < 500.0f) {
             out.throttle = -1.0f;
             out.steer = -out.steer;
-        }
-    }
-
-    // Aerial: pitch up and boost
-    if (plan.best_action == Action::AERIAL && plan.target_pos.z > 300.0f) {
-        out.pitch = -0.8f;
-        out.boost = true;
-        if (car.position.z < 50.0f) {
-            out.jump = true; // launch
-        }
-    }
-
-    // Dodge when close to ball for shots/clears
-    if (plan.use_dodge) {
-        float dist = len2(plan.target_pos.x - car.position.x,
-                          plan.target_pos.y - car.position.y);
-        if (dist < 400.0f && absf(ang) < 0.4f && car.position.z < 50.0f) {
-            out.jump = true;
-            out.pitch = -1.0f; // front flip
         }
     }
 

@@ -145,7 +145,7 @@ BotInput tick(const CarState& car, float dt) {
 
     // Map PID outputs to car inputs [-1, 1]
     out.yaw   = clampf(yaw_out, -1.0f, 1.0f);
-    out.pitch  = clampf(-pitch_out, -1.0f, 1.0f); // inverted: negative pitch = nose up
+    out.pitch  = clampf(pitch_out, -1.0f, 1.0f);
     out.roll   = clampf(roll_out, -1.0f, 1.0f);
 
     // ---- Boost management ----
@@ -165,7 +165,6 @@ BotInput tick(const CarState& car, float dt) {
     }
 
     // No boost if overshooting
-    float closing_speed = -(dx * car.velocity.x + dy * car.velocity.y + dz * car.velocity.z) / dist;
     if (time_left > 0.1f) {
         float desired_speed = dist / time_left;
         float cur_speed = len3(car.velocity);

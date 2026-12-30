@@ -64,6 +64,9 @@ struct PlanResult {
 // Run the planner for one tick. Uses physics prediction internally.
 PlanResult plan(const MatchState& match, const KyasConfig& cfg);
 
+// Signed angle from the heading `yaw` to a point, radians, positive = right.
+float angle_to(const Vec3& from, float yaw, const Vec3& to);
+
 // Convert a plan result into bot input (steer, throttle, etc.)
 BotInput execute_plan(const PlanResult& plan, const CarState& car, float dt);
 
