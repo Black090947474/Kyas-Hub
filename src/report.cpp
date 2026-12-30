@@ -35,6 +35,7 @@ static size_t compose(char *out, size_t size) {
     ADD("config: bot=%d pause=%d/%.1f aggression=%.2f delay=%.2f aerial=%d flip=%d hud=%d\n", g_config.bot_enabled,
         g_config.bot_auto_pause, (double)g_config.bot_pause_duration, (double)g_config.bot_aggression,
         (double)g_config.bot_reaction_delay, g_config.bot_aerial, g_config.bot_speedflip, g_config.hud_visible);
+    ADD("reaction time=%.0f ms\n", (double)bot::reaction_time() * 1000);
     ADD("---- history, one line per second ----\n");
     for (int i = 0; i < TRACE_LINES; i++) {
         const char *l = s_trace[(s_trace_next + i) % TRACE_LINES];

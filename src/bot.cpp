@@ -3,6 +3,7 @@
 // Distances in unreal units, angles in radians. X forward, Y right, Z up. Blue defends -Y.
 #include "kyas.h"
 #include "predict.h"
+#include <initializer_list>
 
 namespace kyas::bot {
 
@@ -14,32 +15,38 @@ using predict::STEP;
 #ifndef TUNE
 #define TUNE(name, value) static constexpr float name = value
 #endif
-TUNE(K_CONTACT, 178.0f);     // car centre to ball centre at contact, along the ground
-TUNE(K_BEHIND, 0.685f);       // aim point behind the ball, share of K_CONTACT
+TUNE(K_CONTACT, 167.0f);     // car centre to ball centre at contact, along the ground
+TUNE(K_BEHIND, 0.624f);       // aim point behind the ball, share of K_CONTACT
 TUNE(K_BACK, 0.42f);         // how wide the approach swings, share of the distance
-TUNE(K_LINE, 0.197f);         // smallest cosine between approach and shot direction
-TUNE(K_SLACK, 0.419f);        // allowance per second for driving around
-TUNE(K_AROUND, 0.35f);       // path length added for a bad angle
-TUNE(K_TURN, 0.72f);         // time cost of turning
+TUNE(K_LINE, 0.153f);         // smallest cosine between approach and shot direction
+TUNE(K_SLACK, 0.494f);        // allowance per second for driving around
+TUNE(K_AROUND, 0.325f);       // path length added for a bad angle
+TUNE(K_TURN, 0.872f);         // time cost of turning
 TUNE(K_LEAD, 0.065f);         // flip this long before contact
 TUNE(K_JUMP_Z, 74.6f);       // car this far below the ball: single jump
 TUNE(K_HIGH_Z, 80.1f);       // the same for the double jump
-TUNE(K_GAP, 274.0f);         // sideways error accepted for a jump
+TUNE(K_GAP, 232.0f);         // sideways error accepted for a jump
 TUNE(K_FLIP_LO, 0.17f);      // window before contact in which a ground shot becomes a flip
-TUNE(K_FLIP_HI, 0.267f);
-TUNE(K_AIR_BACK, 108.0f);     // aerial contact point behind and below the ball
+TUNE(K_FLIP_HI, 0.296f);
+TUNE(K_AIR_BACK, 116.0f);     // aerial contact point behind and below the ball
 TUNE(K_AIR_DOWN, 38.5f);
-TUNE(K_AIR_ACC, 790.0f);     // hardest course correction an aerial may need
+TUNE(K_AIR_ACC, 816.0f);     // hardest course correction an aerial may need
 TUNE(K_P, 3.2f);             // attitude control
-TUNE(K_D, 0.716f);
-TUNE(K_REV_ANGLE, 2.0f);     // reverse when the target is further behind than this
-TUNE(K_REV_DIST, 1100.0f);
+TUNE(K_D, 0.548f);
+TUNE(K_REV_ANGLE, 2.22f);     // reverse when the target is further behind than this
+TUNE(K_REV_DIST, 1261.0f);
 TUNE(K_LINEUP, 665.0f);      // distance kept behind the ball while lining up
-TUNE(K_CREEP, 615.0f);       // slowest approach
-TUNE(K_SF_AIM, 0.19f);       // kickoff speed flip: heading offset and speed at the start
-TUNE(K_SF_SPEED, 1000.0f);
-TUNE(K_KO_FLIP, 760.0f);     // kickoff: distance of the final flip
-TUNE(K_SHARE, 0.459f);        // waiting position between ball and own goal
+TUNE(K_CREEP, 607.0f);       // slowest approach
+TUNE(K_SF_AIM, 0.2f);       // kickoff speed flip: heading offset and speed at the start
+TUNE(K_SF_SPEED, 763.0f);
+TUNE(K_KO_FLIP, 797.0f);     // kickoff: distance of the final flip
+TUNE(K_AIM_T, 0.427f);         // from this long before contact the exact contact point is used
+TUNE(K_AIM_LINE, 0.19f);
+TUNE(K_AIM_THRU, 83.0f);    // steer at a point this far behind the contact
+TUNE(K_AIM_IN, 160.0f);      // stay this far inside the posts
+TUNE(K_AIM_OFF, 0.6f);
+TUNE(K_LAG, 1.0f);           // share of the measured reaction time to look ahead
+TUNE(K_SHARE, 0.353f);        // waiting position between ball and own goal
 TUNE(K_MARGIN, 1.26f);        // how much later than the opponent we still go for the ball
 
 static float clamp(float v, float lo, float hi) { return v < lo ? lo : v > hi ? hi : v; }
@@ -110,6 +117,7 @@ static struct {
     bool  dodged;
     bool  left_ground;
     float turn;
+    bool  straight;      // flip along the nose: the contact point was chosen for that
 } M;
 
 static void start(Move k) {
@@ -187,7 +195,7 @@ static bool run_move(BotInput &in) {
         // Follow the ball as it is predicted now, not as it was at the start.
         if (left > 0.0f && !M.dodged) {
             const predict::Frame &f = predict::at((int)(left / STEP));
-            M.aim = flatten(f.pos - V.car.position).normalized();
+            M.aim = M.straight ? flatten(V.b.f).normalized() : flatten(f.pos - V.car.position).normalized();
             if ((f.pos - V.car.position).length() > 900.0f + 2300.0f * left) M.kind = Move::None;
         }
         if (t < M.hold) {
@@ -429,6 +437,52 @@ static Shot find_shot(bool clear, bool any_angle, float max_time) {
     return best;
 }
 
+// Ball velocity after the car hits it: the push of the bodies along the contact normal plus the
+// game's own extra impulse. Checked against recorded hits: speed within 3 %, direction within 3 degrees.
+static Vec3 after_hit(const Vec3 &ball, const Vec3 &ball_vel, const Vec3 &car, const Vec3 &car_vel, const Basis &b) {
+    static constexpr float HALF[3] = {59.0f, 42.1f, 18.1f}, OFFSET[3] = {13.9f, 0.0f, 20.8f}; // Octane hitbox
+    const Vec3 l = b.local(ball - car);
+    const Vec3 q = {clamp(l.x - OFFSET[0], -HALF[0], HALF[0]) + OFFSET[0], clamp(l.y, -HALF[1], HALF[1]),
+                    clamp(l.z - OFFSET[2], -HALF[2], HALF[2]) + OFFSET[2]};
+    const Vec3 contact = car + b.f * q.x + b.r * q.y + b.u * q.z;
+    const Vec3 normal = (ball - contact).normalized(), rel = ball_vel - car_vel;
+    const float speed = rel.length(), in = -rel.dot(normal);
+    const float k = speed < 500 ? 0.65f : speed < 2300 ? 0.65f - (speed - 500) * (0.10f / 1800) : clamp(0.55f - (speed - 2300) * (0.25f / 2300), 0.30f, 0.55f);
+    Vec3 n = ball - car;
+    n.z *= 0.35f;
+    n = n - b.f * (0.35f * n.dot(b.f));
+    return ball_vel + normal * (0.857f * (in > 0 ? in : 0)) + n.normalized() * (speed * k);
+}
+
+// Where to drive so the hit sends the ball at the goal (or clear). Tries contact points across the nose.
+static bool aim_point(const Shot &s, float speed, Vec3 &out) {
+    const Vec3 vel = predict::at(s.frame).vel;
+    float best = 1e9f;
+    for (float o = -100; o <= 100; o += 10) {
+        const Vec3 rough = flatten(s.ball - V.car.position).normalized(), across = {-rough.y, rough.x, 0};
+        const float over = clamp(fabsf(o) - 42.1f, 0, 88), reach = 72.9f + sqrtf(91.25f * 91.25f - over * over);
+        Vec3 at = s.ball - rough * reach + across * o;
+        at.z = 17;
+        const Vec3 f = flatten(at - V.car.position).normalized();
+        const Basis b = {f, {-f.y, f.x, 0}, {0, 0, 1}};
+        const Vec3 v = after_hit(s.ball, vel, at, f * speed, b);
+        const float forward = v.y * V.side;
+        float cost;
+        if (forward < 200) {
+            cost = 5000 - forward;
+        } else {
+            const float t = (GOAL_Y - s.ball.y * V.side) / forward, x = s.ball.x + v.x * t;
+            const float miss = fabsf(x) - (GOAL_X - K_AIM_IN);
+            cost = (miss > 0 ? miss : 0) + fabsf(x) * 0.05f + fabsf(o) * K_AIM_OFF;
+        }
+        if (cost < best) {
+            best = cost;
+            out = at;
+        }
+    }
+    return best < 5000;
+}
+
 static void take(BotInput &in, const Shot &s, bool power) {
     const Vec3 to = flatten(s.ball - V.car.position);
     const float d = to.length(), v = V.car.velocity.dot(V.b.f);
@@ -455,11 +509,23 @@ static void take(BotInput &in, const Shot &s, bool power) {
     target.z = 0;
     if (line < -0.2f && fabsf(off) < 300 && d < 900)      // on the wrong side: go around, not through
         target = target + side * (off > 0 ? 350.0f : -350.0f) * -1.0f;
+    bool  exact = false;
+    float through = 0;
+    if (s.time < K_AIM_T && line > K_AIM_LINE) {
+        Vec3 at;
+        const float arrive = clamp((d - K_CONTACT) / (s.time > 0.1f ? s.time : 0.1f), 600, 2300);
+        if (aim_point(s, arrive, at)) {
+            const Vec3 way = flatten(at - V.car.position).normalized(); // drive through the point, not to it
+            through = K_AIM_THRU;
+            target = Vec3{at.x, at.y, 0} + way * through;
+            exact = true;
+        }
+    }
     // Keep the path inside the field.
     target.x = clamp(target.x, -4000, 4000);
     if (fabsf(target.x) > GOAL_X - 100) target.y = clamp(target.y, -5030, 5030);
 
-    const float path = flat(target - V.car.position) + back * 0.8f + (s.how == Move::None ? -40.0f : 0.0f);
+    const float path = flat(target - V.car.position) - through + (exact ? 0 : back * 0.8f) + (s.how == Move::None ? -40.0f : 0.0f);
     const float speed = clamp(path / (s.time > 0.05f ? s.time : 0.05f), K_CREEP, 2300);
     const Vec3 l = V.b.local(s.ball - V.car.position);
     const float a = fabsf(atan2f(l.y, l.x));
@@ -488,6 +554,7 @@ static void take(BotInput &in, const Shot &s, bool power) {
             start(Move::Jump);
             M.arrive = s.time;
             M.hold = 0.05f;
+            M.straight = exact;
             M.aim = s.dir;
             run_move(in);
             return;
@@ -719,6 +786,53 @@ static void decide(BotInput &in) {
     go_to_position(in, spot, danger || (!behind && foe < 2));
 }
 
+// ---- Reaction time of the console ------------------------------------------
+
+// Between our decision and its effect lie the pad read, the game's frame and our own polling.
+// Every jump measures it: from the button to the moment the car moves up.
+static struct { float value = 0.02f, t = -1; bool pressed = false; int samples = 0; } s_lag;
+
+static void measure_lag(const BotInput &last) {
+    static bool ready; // stood on the ground one tick earlier
+    const bool up = V.car.velocity.z > 150, start_now = last.jump && !s_lag.pressed && ready;
+    s_lag.pressed = last.jump;
+    ready = V.car.on_ground && !up && V.b.u.z > 0.98f;
+    if (start_now) s_lag.t = 0;
+    if (s_lag.t < 0) return;
+    s_lag.t += V.dt;
+    if (up) {
+        // One tick passes even without any delay.
+        const float lag = clamp(s_lag.t - STEP, 0, 0.1f);
+        s_lag.value += (lag - s_lag.value) * (s_lag.samples < 3 ? 0.5f : 0.15f);
+        s_lag.samples++;
+        s_lag.t = -1;
+    } else if (s_lag.t > 0.15f) {
+        s_lag.t = -1;
+    }
+}
+
+// The state the decision will act on: everything moved ahead by the reaction time.
+static void look_ahead() {
+    const float t = s_lag.value * K_LAG;
+    predict::skip((int)(t / STEP + 0.5f));
+    V.car.position = V.car.position + V.car.velocity * t;
+    if (!V.car.on_ground) {
+        V.car.position.z -= 325.0f * t * t;
+        V.car.velocity.z -= 650.0f * t;
+    } else {
+        // velocity follows the nose while the car turns on the ground
+        const float a = V.spin.z * t, c = cosf(a), s = sinf(a);
+        const Vec3 v = V.car.velocity;
+        V.car.velocity = {v.x * c - v.y * s, v.x * s + v.y * c, v.z};
+    }
+    const Vec3 w = V.b.f * V.spin.x + V.b.r * V.spin.y + V.b.u * V.spin.z; // rad/s in the world
+    for (Vec3 *axis : {&V.b.f, &V.b.r, &V.b.u}) *axis = (*axis + w.cross(*axis) * t).normalized();
+    V.ball = predict::at(0).pos;
+    V.ball_vel = predict::at(0).vel;
+}
+
+float reaction_time() { return s_lag.value; }
+
 // ---- Public API -----------------------------------------------------------------
 
 static float    s_wait;
@@ -758,10 +872,12 @@ void tick(float dt) {
     V.goal = {0, V.side * GOAL_Y, 0};
     V.home = {0, -V.side * GOAL_Y, 0};
     watch_pads();
+    measure_lag(s_last);
 
     s_wait -= dt;
     if (M.kind != Move::None || s_wait <= 0.0f) {
         predict::run(g_match.ball);
+        look_ahead();
         plan_reach();
         BotInput in{};
         decide(in);

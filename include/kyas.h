@@ -12,7 +12,7 @@
 
 
 // ---- Build info -----------------------------------------------------------
-#define KYAS_VERSION       "3.2.0"
+#define KYAS_VERSION       "3.3.0"
 #define KYAS_NAME          "Kyas Hub"
 #define KYAS_DATA_DIR      "/data/KyasHub/"
 #define KYAS_CFG_PATH      "/data/GoldHEN/kyas_cfg.bin"
@@ -171,6 +171,7 @@ BotInput current(); unsigned reads(); unsigned injected();
 size_t report(char *out, size_t size);
 }
 namespace bot  { void init(); void shutdown(); void tick(float dt); const char *action_name();
+float reaction_time();                          // measured delay of the controls, seconds
 const char *idle_reason();                      // why it is not driving, or nullptr
 }
 namespace menu {
