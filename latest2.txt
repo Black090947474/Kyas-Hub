@@ -1,4 +1,4 @@
-version=5.4.0 Premium
-sha256=8816b71605d3e8a11de73d6cd810401793ef28571b898745f0fda630915db6fd
-file=kyas-eee05ec09b09.bin
-parts=16
+version=5.5.0 Premium
+sha256=393d23c64392006ec77016c37e8da174ed74b52cd443934f7a0af5b392691c45
+file=kyas-a9696f07741b.bin
+parts=19
