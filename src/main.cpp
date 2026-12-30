@@ -2,6 +2,7 @@
 #include "kyas.h"
 #include "datalog.h"
 #include "platform.h"
+#include "report.h"
 #include <cstdio>
 #include <orbis/Pad.h>
 #include <orbis/UserService.h>
@@ -32,14 +33,6 @@ static bool         s_started;
 static constexpr uint64_t BOOT_US = 10000000;      // let the game open its controller first
 static constexpr uint64_t GIVE_UP_US = 120000000;  // time to recognise Rocket League
 
-static void write_status() {
-    static char b[32768];
-    size_t n = (size_t)snprintf(b, sizeof(b), "Kyas Hub v" KYAS_VERSION "\n");
-    n += plat_report(b + n, sizeof(b) - n);
-    n += ue3::report(b + n, sizeof(b) - n);
-    plat_write_file(KYAS_DATA_DIR "status.txt", b, n, 0);
-}
-
 static int find_pad() {
     int32_t user = -1;
     return sceUserServiceGetInitialUser(&user) == 0 ? scePadGetHandle(user, 0, 0) : -1; // never open it ourselves
@@ -60,6 +53,7 @@ static void *worker(void *) {
 
     sceKernelMkdir("/data/KyasHub", 0777);
     config::init();
+    report::init();
     ue3::init();
     bot::init();
 
@@ -70,7 +64,7 @@ static void *worker(void *) {
         sceKernelUsleep(500000);
     }
     if (!known) {
-        write_status();
+        report::write_status();
         if (g_running.load()) plat_notify("Kyas Hub: Rocket League not recognised, staying off");
         return nullptr;
     }
@@ -79,10 +73,10 @@ static void *worker(void *) {
     up.priority = 700;                 // lowest; harmless if the game already did this
     sceUserServiceInitialize(&up);
     scePadInit();
-    plat_notify("Kyas Hub v" KYAS_VERSION "\nL3+R3: menu   L3+Up: bot on/off");
+    plat_notify("Kyas Hub v" KYAS_VERSION "\nL3+R3: menu   L3+Up: bot on/off\nL3+Down: send log");
 
     int      pad = -1, tries = 0, last_rev = menu::revision.load();
-    uint64_t next_try = 0, last = plat_now_us(), next_status = last + 5000000, open_since = 0, notify_at = 0;
+    uint64_t next_try = 0, last = plat_now_us(), open_since = 0, notify_at = 0;
     bool     was_ready = false, was_open = false;
     const char *told = nullptr;
     uint64_t    idle_since = 0;
@@ -143,13 +137,11 @@ static void *worker(void *) {
                 plat_notify(text);
             }
         }
-        if (now >= next_status) {
-            next_status = now + 15000000;
-            write_status();
-        }
+        report::tick();
         sceKernelUsleep(g_match.is_match_live ? 8000 : 50000);
     }
     bot::shutdown();
+    report::shutdown();
     return nullptr;
 }
 

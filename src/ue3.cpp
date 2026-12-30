@@ -17,6 +17,7 @@ static uint64_t s_retry_at, s_rescan_at;
 static uint64_t s_ge_class, s_car_class, s_ball_class, s_pc_class, s_boost_class, s_rebind_at;
 static uint64_t s_event, s_ball, s_player, s_event_list[16];
 static int      s_events;
+static uint32_t s_boost_at;
 static int      s_tries;
 static char     s_probe[16384];   // raw findings of the last failed search
 static size_t   s_probe_len;
@@ -108,6 +109,7 @@ size_t report(char *out, size_t size) {
 #undef SHOW
     ADD("live: events=%d event=%d own_car=%d ball=%d player=%d cars=%d local=%d team=%d\n", s_events, s_event != 0, own_car() != 0, s_ball != 0,
         s_player != 0, g_match.car_count, g_match.local_car_idx, g_match.local_team);
+    ADD("boost at=0x%x value=%.3f\n", s_boost_at, g_match.local_car_idx >= 0 ? (double)g_match.cars[g_match.local_car_idx].boost_amount : -1.0);
     ADD("bot: %s\n", bot::idle_reason() ? bot::idle_reason() : "driving");
     if (s_probe_len) ADD("---- search details ----\n%s", s_probe);
 #undef ADD
@@ -208,6 +210,31 @@ static bool boost_component(uint64_t a, uint64_t &out) {
     return false;
 }
 
+// On the console build the amount has no property of its own. It follows four floats that are:
+// consumption per second 1/3, maximum 1, amount at the start 1/3, modifier 1.
+static float read_boost(uint64_t o) {
+    float cur, max;
+    if (read_float(o, P.boost, cur) && cur >= 0.0f) {
+        if (read_float(o, P.boost_max, max) && max > 0.0f) cur /= max;
+        else if (cur > 1.0f) cur /= 100.0f;
+        return cur > 1.0f ? 1.0f : cur;
+    }
+    float f[5];
+    auto near = [](float v, float w) { return v > w - 0.01f && v < w + 0.01f; };
+    auto fits = [&](uint32_t at) {
+        return at && mem_read(o + at, f, sizeof(f)) && near(f[0], 0.3333f) && near(f[1], 1.0f) && near(f[2], 0.3333f) &&
+               f[4] >= 0.0f && f[4] <= 1.001f;
+    };
+    if (!fits(s_boost_at)) {
+        s_boost_at = 0;
+        for (uint32_t at = 0x200; at < 0x500 && !s_boost_at; at += 4)
+            if (fits(at)) s_boost_at = at;
+        if (!s_boost_at) return 0.0f;
+        fits(s_boost_at);
+    }
+    return f[4] > 1.0f ? 1.0f : f[4];
+}
+
 static CarState read_car(uint64_t a) {
     CarState c{};
     c.actor_ptr = a;
@@ -226,15 +253,15 @@ static CarState read_car(uint64_t a) {
     c.is_supersonic = c.velocity.length() >= 2200.0f;
 
     uint64_t o, t;
-    float cur, max;
-    if (boost_component(a, o) && read_float(o, P.boost, cur) && cur >= 0.0f) {
-        if (read_float(o, P.boost_max, max) && max > 0.0f) cur /= max;
-        else if (cur > 1.0f) cur /= 100.0f;
-        c.boost_amount = cur > 1.0f ? 1.0f : cur;
-    }
+    if (boost_component(a, o)) c.boost_amount = read_boost(o);
     int idx;
-    if (read_ptr(a, P.pri, o) && read_ptr(o, P.team, t) && read_int(t, P.team_index, idx) && (idx == 0 || idx == 1))
-        c.team_index = idx;
+    if (read_ptr(a, P.pri, o) && read_ptr(o, P.team, t)) {
+        uint64_t teams[2]; // the event lists blue first; the index property is missing on some builds
+        const int n = s_event ? read_array(s_event, P.teams, teams, 2) : 0;
+        if (n > 0 && t == teams[0]) c.team_index = 0;
+        else if (n > 1 && t == teams[1]) c.team_index = 1;
+        else if (read_int(t, P.team_index, idx) && (idx == 0 || idx == 1)) c.team_index = idx;
+    }
     return c;
 }
 

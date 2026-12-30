@@ -94,6 +94,7 @@ struct World {
     }
 };
 
+static bool real;
 static uint64_t pc, car, enemy, ball, event_, lone;
 
 static void build(World &w, unsigned seed) {
@@ -106,6 +107,11 @@ static void build(World &w, unsigned seed) {
     w.next = pick({0x70, 0x78}); w.super = pick({0x80, 0x88}); w.children = pick({0x90, 0x98});
     w.poff = pick({0x84, 0x94, 0xA0}); w.bmask = pick({0xC8, 0xD0}); w.str = pick({0x10, 0x18, 0x1C});
     w.wide = w.rng() & 1;
+    real = seed == 1;
+    if (real) { // the layout Rocket League has on the console, from logs of the running game
+        w.o_index = 0x38; w.o_outer = 0x40; w.o_name = 0x48; w.o_class = 0x50; w.next = 0x60; w.super = 0x70;
+        w.poff = 0x84; w.bmask = 0xB0; w.children = 0xF0; w.str = 0x18; w.wide = true;
+    }
 
     for (auto n : {"None", "ByteProperty", "IntProperty", "BoolProperty", "FloatProperty"}) w.name(n);
     w.objects.push_back(0);
@@ -147,10 +153,10 @@ static void build(World &w, unsigned seed) {
     w.prop("Car_TA", "bJumped", "BoolProperty", 0x300, 8);
     w.prop("Car_TA", "bDoubleJumped", "BoolProperty", 0x300, 16);
     w.prop("Car_TA", "BoostComponent", "ObjectProperty", 0x308);
-    w.prop("CarComponent_Boost_TA", "CurrentBoostAmount", "FloatProperty", 0x300);
-    w.prop("CarComponent_Boost_TA", "MaxBoostAmount", "FloatProperty", 0x304);
+    if (!real) w.prop("CarComponent_Boost_TA", "CurrentBoostAmount", "FloatProperty", 0x300);
+    if (!real) w.prop("CarComponent_Boost_TA", "MaxBoostAmount", "FloatProperty", 0x304);
     w.prop("PRI_TA", "Team", "ObjectProperty", 0x300);
-    w.prop("TeamInfo", "TeamIndex", "IntProperty", 0x300);
+    if (!real) w.prop("TeamInfo", "TeamIndex", "IntProperty", 0x300);
     w.prop("TeamInfo", "Score", "IntProperty", 0x304);
     w.prop("GameEvent_Soccar_TA", "Cars", "ArrayProperty", 0x300);
     w.prop("GameEvent_Soccar_TA", "GameBalls", "ArrayProperty", 0x310);
@@ -184,6 +190,7 @@ static void build(World &w, unsigned seed) {
         w.put(pri + 0x300, team[t]);
         w.put(b + 0x300, 0.5f);
         w.put(b + 0x304, 1.0f);
+        if (real) for (int i = 0; i < 5; i++) w.put(b + 0x348 + 4 * (uint32_t)i, i == 4 ? 0.5f : i & 1 ? 1.0f : 1.0f / 3);
         return c;
     };
     enemy = make_car(1, {0, 3000, 17}, -16384);

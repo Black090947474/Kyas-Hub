@@ -33,6 +33,7 @@ your Rocket League title ID instead of `[default]`.
 |---|---|
 | L3+R3 | menu |
 | L3+D-pad up | bot on/off without the menu |
+| L3+D-pad down | send a log now |
 | D-pad, X, L1/R1, O | move and change, select, switch tab, close |
 
 The bot always starts switched off and expects the default Rocket League controls. Your own input
@@ -41,6 +42,17 @@ takes over from it for the set pause length.
 ## Files in /data/KyasHub
 
 - `status.txt`: what was found in the running game. Send this one when something does not work.
+
+## Sending logs
+
+Off unless you ask for it: L3+D-pad down sends one log, the menu switch "Send logs by itself"
+sends one every few minutes while the bot is on, at most ten per game start. A notification shows
+the result. A log is the content of `status.txt`: title ID and version, loaded modules, engine
+offsets, and positions and inputs of the last 150 seconds. No player names. It goes to
+`cloudflare/worker.js` on the author's account and is deleted after about 14 days.
+
+## More files
+
 - `kyas_datalog.txt`: match snapshots, when logging is on.
 
 ## How it works

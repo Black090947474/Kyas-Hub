@@ -3,6 +3,7 @@
 #include "kyas.h"
 #include "datalog.h"
 #include "platform.h"
+#include "report.h"
 #include <cstdio>
 #include <orbis/Pad.h>
 
@@ -24,6 +25,7 @@ static void do_save()    { config::save_profile(g_config.active_profile); config
 static void do_load()    { config::load_profile(g_config.active_profile); }
 static void do_reset()   { config::reset_defaults(); }
 static void do_dump()    { datalog::request_dump(); }
+static void do_send()    { report::request_send(); }
 static void do_clear()   { datalog::request_clear(); }
 
 #define TOGGLE(n, f)              {n, Type::Toggle, &g_config.f, 0, 1, 1, nullptr, ""}
@@ -49,6 +51,8 @@ static const Row SETTINGS[] = {
     ACTION("Reset to defaults", do_reset),
 };
 static const Row LOG[] = {
+    ACTION("Send log now", do_send),
+    TOGGLE("Send logs by itself", log_upload),
     TOGGLE("Log matches", datalog_enabled),
     ACTION("Write one snapshot", do_dump),
     ACTION("Clear log", do_clear),

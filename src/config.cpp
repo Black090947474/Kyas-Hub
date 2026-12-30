@@ -16,7 +16,7 @@ namespace kyas::config {
 // ---- On-disk format -----------------------------------------------------
 
 static constexpr uint32_t CFG_MAGIC   = 0x4B594153; // "KYAS"
-static constexpr uint32_t CFG_VERSION = 3;
+static constexpr uint32_t CFG_VERSION = 4;
 
 struct CfgHeader {
     uint32_t magic;

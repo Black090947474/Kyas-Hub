@@ -50,6 +50,10 @@ void     plat_notify(const char *text);
 int      plat_write_file(const char *path, const void *data, size_t size, int append);
 long     plat_read_file(const char *path, void *data, size_t size);
 
+// One HTTPS POST of plain text. Returns the HTTP status, or a negative error with the failed step.
+// The answer's body is copied to `reply`. Blocks: only for the upload thread.
+int      plat_post(const char *url, const char *text, size_t size, char *reply, size_t reply_size, const char **step);
+
 // Implemented in C++, called from the game's own threads.
 struct OrbisPadData;
 void kyas_pad_filter(void *orbis_pad_data, int count);

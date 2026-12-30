@@ -12,7 +12,7 @@
 
 
 // ---- Build info -----------------------------------------------------------
-#define KYAS_VERSION       "3.1.0"
+#define KYAS_VERSION       "3.2.0"
 #define KYAS_NAME          "Kyas Hub"
 #define KYAS_DATA_DIR      "/data/KyasHub/"
 #define KYAS_CFG_PATH      "/data/GoldHEN/kyas_cfg.bin"
@@ -155,6 +155,7 @@ struct KyasConfig {
     bool  bot_speedflip;
 
     bool  datalog_enabled;
+    bool  log_upload;              // send the status by itself while the bot is on; off unless chosen
     int   active_profile;
 };
 
@@ -166,6 +167,8 @@ bool ready(); const char *status(); size_t report(char *out, size_t size);
 namespace pad {
 void set_bot_input(const BotInput &input); void clear_bot_input();
 bool human_active();
+BotInput current(); unsigned reads(); unsigned injected();
+size_t report(char *out, size_t size);
 }
 namespace bot  { void init(); void shutdown(); void tick(float dt); const char *action_name();
 const char *idle_reason();                      // why it is not driving, or nullptr

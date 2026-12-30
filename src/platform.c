@@ -7,6 +7,7 @@
 #include <string.h>
 #include <orbis/libkernel.h>
 #include <orbis/Pad.h>
+#include <orbis/Sysmodule.h>
 #include <orbis/VideoOut.h>
 #include <Common.h> /* GoldHEN_Plugins_SDK */
 #include "overlay.h"
@@ -675,6 +676,13 @@ size_t plat_report(char *out, size_t size) {
         if (g_imports[i].name)
             ADD("import %s: resolved=%d slots=%d\n", g_imports[i].name, g_imports[i].original != 0, g_imports[i].count);
     ADD("overlay: %s\n", plat_overlay_status());
+    ADD("other plugins and game modules:"); /* a second bot plugin would fight over the controller */
+    for (int h = 0; h < MAX_HANDLES; h++) {
+        OrbisKernelModuleInfo info;
+        if (module_info(h, &info) && is_game_module(&info))
+            ADD(" %.40s", info.name);
+    }
+    ADD("\n");
     if (n < size)
         n += overlay_report(out + n, size - n);
 #undef ADD
@@ -698,4 +706,80 @@ long plat_read_file(const char *path, void *data, size_t size) {
     int64_t n = (int64_t)sceKernelRead(fd, data, size);
     sceKernelClose(fd);
     return (long)n;
+}
+
+/* ---- HTTPS ---------------------------------------------------------- */
+
+/* Looked up at run time: linking these libraries would keep the plugin from loading if one is
+ * missing. Own contexts, so the game's connections are not touched. */
+int plat_post(const char *url, const char *text, size_t size, char *reply, size_t reply_size, const char **step) {
+    static struct {
+        int (*pool)(const char *, int, int), (*pool_free)(int), (*ssl)(size_t), (*ssl_term)(int);
+        int (*init)(int, int, size_t), (*term)(int), (*tmpl)(int, const char *, int, int), (*tmpl_del)(int);
+        int (*conn)(int, const char *, int), (*conn_del)(int), (*req)(int, int, const char *, uint64_t), (*req_del)(int);
+        int (*header)(int, const char *, const char *, int), (*send)(int, const void *, size_t);
+        int (*status)(int, int *), (*read)(int, void *, unsigned);
+        int (*t_connect)(int, unsigned), (*t_send)(int, unsigned), (*t_recv)(int, unsigned), (*t_resolve)(int, unsigned);
+    } f;
+    static const struct { size_t at; const char *module, *name; } syms[] = {
+#define S(field, module, name) { offsetof(__typeof__(f), field), module, name }
+        S(pool, "libSceNet.sprx", "sceNetPoolCreate"), S(pool_free, "libSceNet.sprx", "sceNetPoolDestroy"),
+        S(ssl, "libSceSsl.sprx", "sceSslInit"), S(ssl_term, "libSceSsl.sprx", "sceSslTerm"),
+        S(init, "libSceHttp.sprx", "sceHttpInit"), S(term, "libSceHttp.sprx", "sceHttpTerm"),
+        S(tmpl, "libSceHttp.sprx", "sceHttpCreateTemplate"), S(tmpl_del, "libSceHttp.sprx", "sceHttpDeleteTemplate"),
+        S(conn, "libSceHttp.sprx", "sceHttpCreateConnectionWithURL"), S(conn_del, "libSceHttp.sprx", "sceHttpDeleteConnection"),
+        S(req, "libSceHttp.sprx", "sceHttpCreateRequestWithURL"), S(req_del, "libSceHttp.sprx", "sceHttpDeleteRequest"),
+        S(header, "libSceHttp.sprx", "sceHttpAddRequestHeader"), S(send, "libSceHttp.sprx", "sceHttpSendRequest"),
+        S(status, "libSceHttp.sprx", "sceHttpGetStatusCode"), S(read, "libSceHttp.sprx", "sceHttpReadData"),
+        S(t_connect, "libSceHttp.sprx", "sceHttpSetConnectTimeOut"), S(t_send, "libSceHttp.sprx", "sceHttpSetSendTimeOut"),
+        S(t_recv, "libSceHttp.sprx", "sceHttpSetRecvTimeOut"), S(t_resolve, "libSceHttp.sprx", "sceHttpSetResolveTimeOut"),
+#undef S
+    };
+    int net = -1, ssl = -1, http = -1, tmpl = -1, conn = -1, req = -1, ret = -1, code = 0;
+    if (reply_size)
+        reply[0] = 0;
+    *step = "network libraries";
+    sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_NET);
+    sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_SSL);
+    sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_HTTP);
+    for (size_t i = 0; i < sizeof(syms) / sizeof(syms[0]); i++) {
+        uint64_t p = find_export(syms[i].module, syms[i].name);
+        if (!p) {
+            int h = handle_by_name(syms[i].module);
+            p = h > 0 ? export_of(h, syms[i].name) : 0;
+        }
+        if (!p) {
+            *step = syms[i].name;
+            return -1;
+        }
+        *(uint64_t *)((char *)&f + syms[i].at) = p;
+    }
+#define TRY(var, label, call) do { *step = label; if ((var = (call)) < 0) { ret = var; goto done; } } while (0)
+    TRY(net, "network pool", f.pool("kyas", 16 * 1024, 0));
+    TRY(ssl, "SSL start", f.ssl(256 * 1024));
+    TRY(http, "HTTP start", f.init(net, ssl, 128 * 1024));
+    TRY(tmpl, "HTTP template", f.tmpl(http, "KyasHub", 2 /* 1.1 */, 1));
+    f.t_resolve(tmpl, 10000000);
+    f.t_connect(tmpl, 10000000);
+    f.t_send(tmpl, 15000000);
+    f.t_recv(tmpl, 15000000);
+    TRY(conn, "connection", f.conn(tmpl, url, 0));
+    TRY(req, "request", f.req(conn, 1 /* POST */, url, size));
+    TRY(ret, "header", f.header(req, "Content-Type", "text/plain", 0));
+    TRY(ret, "sending", f.send(req, text, size));
+    TRY(ret, "answer", f.status(req, &code));
+    ret = code;
+    if (reply_size) {
+        int n = f.read(req, reply, (unsigned)reply_size - 1);
+        reply[n > 0 ? n : 0] = 0;
+    }
+#undef TRY
+done:
+    if (req >= 0) f.req_del(req);
+    if (conn >= 0) f.conn_del(conn);
+    if (tmpl >= 0) f.tmpl_del(tmpl);
+    if (http >= 0) f.term(http);
+    if (ssl >= 0) f.ssl_term(ssl);
+    if (net >= 0) f.pool_free(net);
+    return ret;
 }

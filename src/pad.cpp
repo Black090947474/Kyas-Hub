@@ -2,6 +2,8 @@
 // Assumes the default controls: R2/L2 drive, X jump, O boost, Square powerslide / air roll.
 #include "kyas.h"
 #include "platform.h"
+#include "report.h"
+#include <cstdio>
 #include <orbis/Pad.h>
 
 namespace kyas::pad {
@@ -10,6 +12,7 @@ static constexpr uint32_t DRIVE_MASK = ORBIS_PAD_BUTTON_CROSS | ORBIS_PAD_BUTTON
                                        ORBIS_PAD_BUTTON_L2 | ORBIS_PAD_BUTTON_R2;
 static constexpr uint32_t TOGGLE = ORBIS_PAD_BUTTON_L3 | ORBIS_PAD_BUTTON_R3;
 static constexpr uint32_t QUICK  = ORBIS_PAD_BUTTON_L3 | ORBIS_PAD_BUTTON_UP;
+static constexpr uint32_t SEND   = ORBIS_PAD_BUTTON_L3 | ORBIS_PAD_BUTTON_DOWN;
 static constexpr uint64_t STALE_US = 150000; // the worker stopped: give control back
 
 static std::atomic_flag s_lock = ATOMIC_FLAG_INIT;
@@ -30,6 +33,21 @@ void clear_bot_input() {
     lock();
     s_input = {};
     unlock();
+}
+static std::atomic<unsigned> s_reads{0}, s_injected{0};
+static std::atomic<uint32_t> s_last_buttons{0};
+unsigned reads()    { return s_reads.load(); }
+unsigned injected() { return s_injected.load(); }
+BotInput current() {
+    lock();
+    const BotInput in = s_input;
+    unlock();
+    return in;
+}
+size_t report(char *out, size_t size) {
+    const int k = snprintf(out, size, "pad: reads=%u injected=%u buttons=0x%x human=%d\n", reads(), injected(),
+                           s_last_buttons.load(), human_active());
+    return k < 0 ? 0 : (size_t)k < size ? (size_t)k : size - 1;
 }
 bool human_active() { return plat_now_us() < s_human_until.load(); }
 
@@ -74,24 +92,28 @@ static void filter(OrbisPadData *data, int n) {
     const OrbisPadData raw = data[newest];
     if (!raw.connected) return;
 
+    s_reads++;
+    s_last_buttons.store(raw.buttons);
     static uint32_t prev;
     static bool     swallow; // hide a combination from the game until it is released
     const uint64_t now = plat_now_us();
     const uint32_t held = raw.buttons, pressed = held & ~prev;
     prev = held;
 
-    const bool combo = (held & TOGGLE) == TOGGLE, quick = (held & QUICK) == QUICK;
+    const bool combo = (held & TOGGLE) == TOGGLE, quick = (held & QUICK) == QUICK, send = (held & SEND) == SEND;
     if (combo && (pressed & TOGGLE)) {
         g_menu_open.store(!g_menu_open.load());
         menu::revision++;
     } else if (quick && (pressed & QUICK) && !g_menu_open.load()) {
         g_config.bot_enabled = !g_config.bot_enabled;
         g_quick_toggle.store(true);
+    } else if (send && (pressed & SEND) && !g_menu_open.load()) {
+        report::request_send();
     } else if (g_menu_open.load()) {
         menu::input(pressed, held, now);
     }
-    if (combo || quick) swallow = true;
-    else if (!(held & (TOGGLE | ORBIS_PAD_BUTTON_UP))) swallow = false;
+    if (combo || quick || send) swallow = true;
+    else if (!(held & (TOGGLE | ORBIS_PAD_BUTTON_UP | ORBIS_PAD_BUTTON_DOWN))) swallow = false;
 
     if (g_menu_open.load()) {
         for (int i = 0; i < n; i++) {
@@ -102,7 +124,7 @@ static void filter(OrbisPadData *data, int n) {
         return;
     }
     if (swallow)
-        for (int i = 0; i < n; i++) data[i].buttons &= ~(TOGGLE | ORBIS_PAD_BUTTON_UP);
+        for (int i = 0; i < n; i++) data[i].buttons &= ~(TOGGLE | ORBIS_PAD_BUTTON_UP | ORBIS_PAD_BUTTON_DOWN);
 
     if (!g_config.bot_enabled) return;
     if (g_config.bot_auto_pause && touched(raw))
@@ -116,6 +138,7 @@ static void filter(OrbisPadData *data, int n) {
     if (!in.valid || (now > at && now - at > STALE_US)) return; // `at` can be newer than `now`
     const int me = g_match.local_car_idx;
     const bool grounded = me >= 0 && me < 8 && g_match.cars[me].on_ground;
+    s_injected++;
     for (int i = 0; i < n; i++) inject(data[i], in, grounded);
 }
 
