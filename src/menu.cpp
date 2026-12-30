@@ -152,7 +152,8 @@ static void info(const canvas_t *c, int x, int y, int line) {
         snprintf(b, sizeof(b), "Car:     %.0f %.0f %.0f", (double)s.position.x, (double)s.position.y, (double)s.position.z); put(TEXT);
         snprintf(b, sizeof(b), "Speed:   %.0f  boost: %.0f%%  %s", (double)s.velocity.length(), (double)s.boost_amount * 100, s.on_ground ? "ground" : "air"); put(TEXT);
     }
-    snprintf(b, sizeof(b), "Action:  %s", bot::action_name()); put(TEXT);
+    const char *why = bot::idle_reason();
+    snprintf(b, sizeof(b), "Bot:     %.36s", why ? why : bot::action_name()); put(why ? RED : GREEN);
 }
 
 static void draw_menu(const canvas_t *c) {
@@ -194,7 +195,7 @@ static void draw_hud(const canvas_t *c) {
     const int s = c->scale;
     char b[64];
     snprintf(b, sizeof(b), "Kyas Hub  bot %s  %s", g_config.bot_enabled ? "ON" : "OFF",
-             !ue3::ready() ? "no engine" : g_match.is_match_live ? bot::action_name() : "no match");
+             bot::idle_reason() ? bot::idle_reason() : bot::action_name());
     draw_fill(c, 8 * s, 8 * s, (int)strlen(b) * char_w(c) + 8 * s, 13 * s, HEAD);
     draw_text(c, 12 * s, 11 * s, b, g_config.bot_enabled ? GREEN : TEXT);
 }

@@ -12,7 +12,7 @@
 
 
 // ---- Build info -----------------------------------------------------------
-#define KYAS_VERSION       "3.0.0"
+#define KYAS_VERSION       "3.0.1"
 #define KYAS_NAME          "Kyas Hub"
 #define KYAS_DATA_DIR      "/data/KyasHub/"
 #define KYAS_CFG_PATH      "/data/GoldHEN/kyas_cfg.bin"
@@ -117,6 +117,7 @@ struct MatchState {
     CameraState camera;
     int       local_car_idx;  // index into cars[]
     int       local_team;     // 0 = blue, 1 = orange
+    bool      event_found;
     bool      is_match_live;
     bool      round_active;   // false during the countdown and replays, if the game tells
     float     game_time;      // seconds
@@ -167,7 +168,9 @@ namespace pad {
 void set_bot_input(const BotInput &input); void clear_bot_input();
 bool human_active();
 }
-namespace bot  { void init(); void shutdown(); void tick(float dt); const char *action_name(); }
+namespace bot  { void init(); void shutdown(); void tick(float dt); const char *action_name();
+const char *idle_reason();                      // why it is not driving, or nullptr
+}
 namespace menu {
 void input(uint32_t pressed, uint32_t held, uint64_t now_us);
 void row_text(char *out, size_t size);          // current row, for the notification fallback

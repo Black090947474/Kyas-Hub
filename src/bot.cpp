@@ -202,10 +202,7 @@ void shutdown() { reset(); }
 
 void tick(float dt) {
     static bool idle = true;
-    const bool run = g_config.bot_enabled && g_match.is_match_live && g_match.round_active &&
-                     !g_menu_open.load() && !pad::human_active() &&
-                     !g_match.cars[g_match.local_car_idx].is_demolished;
-    if (!run) {
+    if (idle_reason()) {
         if (!idle) reset();
         idle = true;
         return;
@@ -214,6 +211,22 @@ void tick(float dt) {
     s_last = decide(g_match, dt);
     s_last.valid = true;
     pad::set_bot_input(s_last);
+}
+
+// bRoundActive is only logged: whether free play sets it is not confirmed.
+const char *idle_reason() {
+    const MatchState &m = g_match;
+    if (!g_config.bot_enabled) return "switched off";
+    if (!ue3::ready())         return ue3::status();
+    if (!m.event_found)        return "no match found";
+    if (!m.car_count)          return "no cars readable";
+    if (m.local_car_idx < 0)   return "own car not found";
+    if (!m.ball.is_valid)      return "ball not found";
+    if (!m.is_match_live)      return "match has ended";
+    if (m.cars[m.local_car_idx].is_demolished) return "car is demolished";
+    if (g_menu_open.load())    return "menu is open";
+    if (pad::human_active())   return "paused by your input";
+    return nullptr;
 }
 
 const char *action_name() {

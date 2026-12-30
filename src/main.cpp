@@ -33,7 +33,7 @@ static constexpr uint64_t BOOT_US = 10000000;      // let the game open its cont
 static constexpr uint64_t GIVE_UP_US = 120000000;  // time to recognise Rocket League
 
 static void write_status() {
-    static char b[12288];
+    static char b[32768];
     size_t n = (size_t)snprintf(b, sizeof(b), "Kyas Hub v" KYAS_VERSION "\n");
     n += plat_report(b + n, sizeof(b) - n);
     n += ue3::report(b + n, sizeof(b) - n);
@@ -84,6 +84,8 @@ static void *worker(void *) {
     int      pad = -1, tries = 0, last_rev = menu::revision.load();
     uint64_t next_try = 0, last = plat_now_us(), next_status = last + 5000000, open_since = 0, notify_at = 0;
     bool     was_ready = false, was_open = false;
+    const char *told = nullptr;
+    uint64_t    idle_since = 0;
     char     text[256];
 
     while (g_running.load()) {
@@ -108,6 +110,17 @@ static void *worker(void *) {
 
         if (g_quick_toggle.exchange(false))
             plat_notify(g_config.bot_enabled ? "Kyas Hub: bot ON" : "Kyas Hub: bot OFF");
+
+        // Say once why nothing happens, after the same reason held for four seconds.
+        const char *why = g_config.bot_enabled && !g_menu_open.load() && !pad::human_active() ? bot::idle_reason() : nullptr;
+        if (!why) {
+            idle_since = now;
+            if (!g_config.bot_enabled) told = nullptr;
+        } else if (why != told && now - idle_since > 4000000) {
+            told = why;
+            snprintf(text, sizeof(text), "Kyas Hub: bot is waiting\n%s", why);
+            plat_notify(text);
+        }
 
         const bool open = g_menu_open.load();
         if (open && !was_open) open_since = now;

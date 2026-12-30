@@ -26,6 +26,7 @@ struct Layout {
 };
 
 bool          discover();                 // false: see step()
+size_t        probe(char *out, size_t size);  // raw data around the step that failed, as text
 const char   *step();                     // calibration step reached last
 const Layout &layout();
 

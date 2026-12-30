@@ -1,6 +1,8 @@
 #include "reflect.h"
 #include "platform.h"
+#include <cstdio>
 #include <cstring>
+#include <initializer_list>
 
 namespace kyas::reflect {
 
@@ -339,6 +341,66 @@ bool discover() {
 #undef STEP
     s_step = "complete";
     return L.ok = true;
+}
+
+// ---- Diagnostics -----------------------------------------------------------
+
+size_t probe(char *out, size_t size) {
+    size_t n = 0;
+    out[0] = 0;
+#define ADD(...) do { if (n + 1 < size) { int k = snprintf(out + n, size - n, __VA_ARGS__); if (k > 0) n += (size_t)k; } } while (0)
+    auto dump = [&](const char *label, uint64_t a, uint32_t len) {
+        if (!plausible(a)) return;
+        ADD("%s @0x%lx\n", label, (unsigned long)a);
+        for (uint32_t o = 0; o < len; o += 32) {
+            uint8_t b[32];
+            if (!mem_read(a + o, b, sizeof(b))) break;
+            ADD(" %03x ", o);
+            for (int i = 0; i < 32; i++) ADD("%02x%s", b[i], i % 8 == 7 ? " " : "");
+            for (int i = 0; i < 32; i++) ADD("%c", b[i] > 0x20 && b[i] < 0x7F ? b[i] : '.');
+            ADD("\n");
+        }
+    };
+    static mem_region_t reg[64];
+    const int regs = mem_regions(reg, 64);
+    ADD("stuck at %s, regions:", step());
+    for (int i = 0; i < regs; i++) ADD(" 0x%lx+0x%lx", (unsigned long)reg[i].addr, (unsigned long)reg[i].size);
+    ADD("\n");
+    if (!L.names || !L.objects) {
+        // Every large array of pointers, with its first entries.
+        int shown = 0, total = 0;
+        scan_arrays(2000, 4000000, [&](uint64_t at, const TArray &t) {
+            const uint64_t a = ptr(t.data), b = ptr(t.data + 8);
+            uint64_t v;
+            if (at == L.names || !plausible(a) || !plausible(b) || !rd(a, v) || !rd(b, v)) return false;
+            total++;
+            if (shown++ < 14) {
+                ADD("array @0x%lx num=%d max=%d\n", (unsigned long)at, t.num, t.max);
+                dump(" [0]", a, 64);
+                dump(" [1]", b, 64);
+            }
+            return total >= 200;
+        });
+        ADD("arrays seen: %d\n", total);
+    } else if (!L.metaclass) {
+        for (int i = 1, k = 0; i < object_count() && k < 6; i++)
+            if (const uint64_t o = object_at(i)) { dump("object", o, 0xA0); k++; }
+    } else {
+        const char *const want[] = {"Car_TA", "Actor", "Pawn"};
+        for (const char *w : want) dump(w, find_class(w), 0x140);
+        const uint64_t actor = find_class("Actor");
+        if (L.next)
+            for (const char *w : {"Location", "Rotation", "Velocity"}) dump(w, member(actor, w), 0x120);
+        ADD("classes=%d\n", s_class_count);
+        for (int i = 0; i < s_class_count; i++) {
+            char b[64];
+            if (name_text(s_classes[i].name, b, sizeof(b)) && (strstr(b, "Car") || strstr(b, "Ball") || strstr(b, "Soccar")))
+                ADD("%s ", b);
+        }
+        ADD("\n");
+    }
+#undef ADD
+    return n < size ? n : size - 1;
 }
 
 // ---- Lookups ---------------------------------------------------------------

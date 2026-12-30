@@ -219,6 +219,8 @@ int main() {
         clock_us += 10000000;
         ue3::tick();
         const auto &l = reflect::layout();
+        static char text[32768];
+        CHECK(ue3::report(text, sizeof(text)) > 100);
         if (!ue3::ready()) { printf("seed %u stuck at %s\n", seed, ue3::status()); return 1; }
         CHECK(l.obj_index == w.o_index && l.obj_name == w.o_name && l.obj_class == w.o_class && l.obj_outer == w.o_outer);
         CHECK(l.super == w.super && l.children == w.children && l.next == w.next);
@@ -250,6 +252,22 @@ int main() {
         CHECK(!g_match.is_match_live && g_match.car_count == 0);
         bot::tick(0.008f);
         CHECK(!pad::last.valid);
+    }
+
+    // No engine at all, and one with an unknown property: details are reported, nothing is used.
+    for (int broken = 0; broken < 2; broken++) {
+        World w;
+        build(w, 7);
+        if (broken) w.put<uint32_t>(w.cls["Pawn"] + w.super, 0);
+        else data.assign(1 << 20, 0);
+        ue3::init();
+        clock_us += 10000000;
+        ue3::tick();
+        CHECK(!ue3::ready());
+        static char text[32768];
+        ue3::report(text, sizeof(text));
+        CHECK(strstr(text, "search details") && strstr(text, broken ? "stuck at SuperField" : "stuck at GNames"));
+        CHECK(bot::idle_reason() && strstr(bot::idle_reason(), "stuck"));
     }
 
     // Aerial: target above and ahead, level car: nose has to go up.

@@ -16,6 +16,8 @@ static uint64_t s_retry_at, s_rescan_at;
 static uint64_t s_ge_class, s_car_class, s_ball_class, s_pc_class;
 static uint64_t s_event, s_ball, s_player;
 static int      s_tries;
+static char     s_probe[16384];   // raw findings of the last failed search
+static size_t   s_probe_len;
 
 static struct {
     Prop loc, rot, vel, ang;
@@ -73,7 +75,12 @@ static bool bind() {
 }
 
 bool        ready()  { return s_ready; }
-const char *status() { return s_ready ? "ready" : step(); }
+const char *status() {
+    if (s_ready) return "ready";
+    static char b[64];
+    snprintf(b, sizeof(b), s_tries ? "engine search stuck: %s" : "engine search running", step());
+    return b;
+}
 
 size_t report(char *out, size_t size) {
     const Layout &l = layout();
@@ -96,6 +103,8 @@ size_t report(char *out, size_t size) {
 #undef SHOW
     ADD("live: event=%d ball=%d player=%d cars=%d local=%d team=%d\n", s_event != 0, s_ball != 0,
         s_player != 0, g_match.car_count, g_match.local_car_idx, g_match.local_team);
+    ADD("bot: %s\n", bot::idle_reason() ? bot::idle_reason() : "driving");
+    if (s_probe_len) ADD("---- search details ----\n%s", s_probe);
 #undef ADD
     return n < size ? n : size - 1;
 }
@@ -197,6 +206,7 @@ static void read_camera(CameraState &cam) {
 static void read_match() {
     MatchState m{};
     m.local_car_idx = m.local_team = -1;
+    m.event_found = true;
 
     uint64_t ptrs[8], pawn = 0, t;
     const int n = read_array(s_event, P.cars, ptrs, 8);
@@ -211,6 +221,12 @@ static void read_match() {
             m.local_team = c.team_index;
         }
         m.cars[m.car_count++] = c;
+    }
+    // The controller's Pawn was not one of the cars: a car alone on the field is ours.
+    if (m.local_car_idx < 0 && m.car_count == 1) {
+        m.cars[0].is_local = true;
+        m.local_car_idx = 0;
+        m.local_team = m.cars[0].team_index;
     }
 
     if (read_array(s_event, P.balls, &t, 1) == 1) s_ball = t;
@@ -252,6 +268,7 @@ void tick() {
         if (now < s_retry_at) return;
         s_tries++;
         s_ready = discover() && bind();
+        s_probe_len = s_ready ? 0 : probe(s_probe, sizeof(s_probe));
         s_retry_at = plat_now_us() + RETRY_US;
         return;
     }
