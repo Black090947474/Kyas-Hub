@@ -1,8 +1,6 @@
 // PC test: builds a UE3-style heap with random engine offsets and checks that the reflection
 // finds them, that the match state is read correctly, and that the controls point the right way.
-#include "aerial.h"
 #include "kyas.h"
-#include "mechanics.h"
 #include "platform.h"
 #include "reflect.h"
 #include <cstdio>
@@ -283,28 +281,5 @@ int main() {
         CHECK(bot::idle_reason() && strstr(bot::idle_reason(), "stuck"));
     }
 
-    // Aerial: target above and ahead, level car: nose has to go up.
-    CarState c{};
-    c.is_valid = true;
-    c.position = {0, 0, 300};
-    aerial::init();
-    aerial::begin({1000, 0, 1300}, 1.5f);
-    BotInput in{};
-    for (int i = 0; i < 60; i++) in = aerial::tick(c, 1.0f / 120.0f);
-    CHECK(in.pitch > 0.5f && fabsf(in.yaw) < 0.2f);
-
-    // Front dodge: two separate jump presses, forward stick on the second.
-    c.position.z = 17;
-    c.on_ground = true;
-    mechanics::init();
-    mechanics::begin_front_dodge();
-    int presses = 0;
-    bool was = false, forward = false;
-    for (int i = 0; i < 100 && mechanics::speed_flip_active(); i++) {
-        in = mechanics::tick_speed_flip(c, 1.0f / 120.0f);
-        if (in.jump && !was && ++presses == 2) forward = in.pitch < -0.9f;
-        was = in.jump;
-    }
-    CHECK(presses == 2 && forward && !mechanics::speed_flip_active());
     puts("all tests passed (200 random engine layouts)");
 }

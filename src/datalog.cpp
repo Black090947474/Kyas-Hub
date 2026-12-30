@@ -37,9 +37,9 @@ static void snapshot(uint64_t now) {
     }
     if (m.camera.is_valid)
         ADD("camera pos=%.1f,%.1f,%.1f fov=%.1f\n", V3(m.camera.location), (double)m.camera.fov);
-    ADD("bot on=%d action=%s aggression=%.2f delay=%.2f aerial=%d flip=%d adv=%d\n\n", g_config.bot_enabled,
+    ADD("bot on=%d action=%s aggression=%.2f delay=%.2f aerial=%d flip=%d\n\n", g_config.bot_enabled,
         bot::action_name(), (double)g_config.bot_aggression, (double)g_config.bot_reaction_delay,
-        g_config.bot_aerial, g_config.bot_speedflip, g_config.bot_advanced_mechanics);
+        g_config.bot_aerial, g_config.bot_speedflip);
 #undef ADD
 #undef V3
     if (n >= sizeof(b)) n = sizeof(b) - 1;

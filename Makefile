@@ -38,7 +38,7 @@ $(BUILD):
 test:
 	mkdir -p $(BUILD)
 	g++ -std=c++20 -g -O1 -fsanitize=address,undefined -Wall -Iinclude tests/test_core.cpp src/reflect.cpp \
-	  src/ue3.cpp src/bot.cpp src/planner.cpp src/physics.cpp src/aerial.cpp src/mechanics.cpp -o $(BUILD)/test_core
+	  src/ue3.cpp src/bot.cpp src/predict.cpp -o $(BUILD)/test_core
 	$(BUILD)/test_core
 
 clean:

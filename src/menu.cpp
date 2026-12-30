@@ -36,8 +36,7 @@ static const Row BOT[] = {
     FLOAT("Aggression", bot_aggression, 0.0f, 1.0f, 0.05f, ""),
     FLOAT("Reaction delay", bot_reaction_delay, 0.0f, 0.5f, 0.01f, " s"),
     TOGGLE("Aerials", bot_aerial),
-    TOGGLE("Speed flip kickoff", bot_speedflip),
-    TOGGLE("Advanced mechanics", bot_advanced_mechanics),
+    TOGGLE("Speed flips", bot_speedflip),
     TOGGLE("Pause on my input", bot_auto_pause),
     FLOAT("Pause length", bot_pause_duration, 0.1f, 5.0f, 0.1f, " s"),
 };

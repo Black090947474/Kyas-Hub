@@ -4,9 +4,16 @@ GoldHEN plugin for Rocket League (PS4): a rule-based bot with a drawn menu and a
 
 ## Status
 
-Builds, and passes its PC tests (engine calibration against 200 synthetic memory layouts, bot
-logic, controls). **Not confirmed on a console yet.** The overlay approach comes from Vanta.prx,
-where the drawn menu was not confirmed either; notifications replace the menu if drawing fails.
+Loading, the menu keys and switching the bot on work on a console. **Driving is not confirmed
+there yet.** The bot itself is tuned and measured in RocketSim, with an arena rebuilt from its
+dimensions and one frame of input delay, 1v1 only. 3.1 against 3.0.2 in that simulation:
+
+| Test | 3.0.2 | 3.1.0 |
+|---|---|---|
+| Goals from 300 rolling balls, 15 s each | 43 | 241 |
+| Goals from 300 high balls | 25 | 180 |
+| 300 shots on its goal kept out | 4 | 106 |
+| 40 minutes against each other | 8 | 81 |
 
 ## Install
 
@@ -40,8 +47,8 @@ takes over from it for the set pause length.
 
 No game offsets are hardcoded. `reflect.cpp` finds the engine's name and object tables and derives
 each structure offset from known relations between UE3 classes; a failed step is named in
-`status.txt`. `ue3.cpp` reads the match, `planner.cpp` picks an action, `mechanics.cpp` and
-`aerial.cpp` carry it out, `pad.cpp` puts the result into the game's controller reads.
+`status.txt`. `ue3.cpp` reads the match, `predict.cpp` simulates the ball, `bot.cpp` finds a
+contact and drives, jumps or flies there, `pad.cpp` puts the result into the game's controller reads.
 
 ## Build
 

@@ -36,6 +36,7 @@ bool     alive(uint64_t obj);             // still registered in GObjects
 bool     name_of(uint64_t obj, char *out, size_t size);
 uint64_t class_of(uint64_t obj);
 uint64_t find_class(const char *name);
+void     index_classes();                 // again, after the game loaded more
 bool     is_a(uint64_t cls, uint64_t base);
 Prop     find_prop(uint64_t cls, const char *name);
 

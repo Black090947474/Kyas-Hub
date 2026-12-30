@@ -156,7 +156,9 @@ static void *worker(void *) {
 PUBLIC int32_t plugin_load(int32_t, const char **) {
     g_running.store(true);
     plat_set_running(1);
-    if (scePthreadCreate(&s_thread, nullptr, (void *)worker, nullptr, "kyas") != 0) {
+    OrbisPthreadAttr attr;
+    const bool big = scePthreadAttrInit(&attr) == 0 && scePthreadAttrSetstacksize(&attr, 512 * 1024) == 0;
+    if (scePthreadCreate(&s_thread, big ? &attr : nullptr, (void *)worker, nullptr, "kyas") != 0) {
         g_running.store(false);
         plat_set_running(0);
         return -1;

@@ -12,7 +12,7 @@
 
 
 // ---- Build info -----------------------------------------------------------
-#define KYAS_VERSION       "3.0.2"
+#define KYAS_VERSION       "3.1.0"
 #define KYAS_NAME          "Kyas Hub"
 #define KYAS_DATA_DIR      "/data/KyasHub/"
 #define KYAS_CFG_PATH      "/data/GoldHEN/kyas_cfg.bin"
@@ -153,7 +153,6 @@ struct KyasConfig {
     float bot_reaction_delay;      // seconds, 0 = every tick
     bool  bot_aerial;
     bool  bot_speedflip;
-    bool  bot_advanced_mechanics;  // wave dash, air dribble, flip reset
 
     bool  datalog_enabled;
     int   active_profile;

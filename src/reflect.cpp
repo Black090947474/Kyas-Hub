@@ -130,11 +130,11 @@ static bool find_objects() {
         if (n < 24) return false;
         for (uint32_t off = 8; off <= 0x80; off += 4) {
             int hit = 0;
-            for (int k = 0; k < n && hit == k; k++) {
+            for (int k = 0; k < n && k - hit < 6; k++) {
                 uint32_t v;
                 hit += u32(obj[k] + off, v) && v == idx[k];
             }
-            if (hit == n) {
+            if (hit * 10 >= n * 9) { // the table may change while the game loads
                 L.objects = addr;
                 L.obj_index = off;
                 return true;
@@ -180,7 +180,7 @@ struct ClassEntry { uint64_t addr; uint32_t name; };
 static ClassEntry s_classes[16384];
 static int        s_class_count;
 
-static void index_classes() {
+void index_classes() {
     s_class_count = 0;
     const int n = object_count();
     for (int i = 0; i < n && s_class_count < 16384; i++) {
@@ -337,7 +337,7 @@ bool discover() {
     STEP("SuperField", find_super(actor, pawn, controller));
     STEP("Children/Next", find_children(actor));
     STEP("Property.Offset", find_prop_offset(actor));
-    STEP("BoolProperty.BitMask", find_bool_mask(actor));
+    find_bool_mask(actor); // optional: without it flags stay unknown and have fallbacks
 #undef STEP
     s_step = "complete";
     return L.ok = true;
@@ -425,7 +425,7 @@ Prop find_prop(uint64_t cls, const char *name) {
         p.kind = Kind::Other;
         for (const auto &e : kinds)
             if (!strcmp(k, e.name)) p.kind = e.kind;
-        if (p.kind == Kind::Bool && !u32(f + L.bool_mask, p.mask)) return {};
+        if (p.kind == Kind::Bool && (!L.bool_mask || !u32(f + L.bool_mask, p.mask))) return {};
         return p;
     }
     return {};

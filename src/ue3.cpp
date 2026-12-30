@@ -14,7 +14,7 @@ static constexpr uint64_t RETRY_US = 5000000, RESCAN_US = 1000000;
 
 static bool     s_ready;
 static uint64_t s_retry_at, s_rescan_at;
-static uint64_t s_ge_class, s_car_class, s_ball_class, s_pc_class;
+static uint64_t s_ge_class, s_car_class, s_ball_class, s_pc_class, s_boost_class, s_rebind_at;
 static uint64_t s_event, s_ball, s_player, s_event_list[16];
 static int      s_events;
 static int      s_tries;
@@ -39,7 +39,7 @@ static bool bind() {
     s_car_class  = find_class("Car_TA");
     s_ball_class = find_class("Ball_TA");
     s_pc_class   = find_class("PlayerController_TA");
-    const uint64_t boost = find_class("CarComponent_Boost_TA"), pri = find_class("PRI_TA");
+    const uint64_t boost = s_boost_class = find_class("CarComponent_Boost_TA"), pri = find_class("PRI_TA");
     uint64_t team = find_class("Team_TA");
     if (!team) team = find_class("TeamInfo");
     const uint64_t cam = find_class("Camera");
@@ -138,7 +138,7 @@ static void find_instances() {
     s_event = s_ball = s_player = 0;
     s_events = 0;
     const int n = object_count();
-    uint64_t seen_cls = 0;
+    uint64_t seen_cls = 0, any_player = 0;
     int      seen_kind = 0;
     for (int i = 0; i < n; i++) {
         const uint64_t o = object_at(i);
@@ -158,8 +158,10 @@ static void find_instances() {
             // Only the controller of a player on this console has a Player object.
             uint64_t pl;
             if (!s_player && read_ptr(o, P.player, pl) && alive(pl)) s_player = o;
+            if (!any_player && read_ptr(o, P.pawn, pl) && alive(pl)) any_player = o;
         }
     }
+    if (!s_player) s_player = any_player; // no Player link readable: the one that controls something
     // Several events can exist (menu, last match): take the one our car is in.
     const uint64_t mine = own_car();
     for (int i = 0; i < s_events; i++) {
@@ -189,6 +191,23 @@ static bool read_rot(uint64_t addr, Rotator &r) {
     return true;
 }
 
+// The property is not always there; then the pointer is searched in the car once.
+static bool boost_component(uint64_t a, uint64_t &out) {
+    static uint32_t off;
+    auto fits = [](uint64_t o) { return alive(o) && is_a(class_of(o), s_boost_class); };
+    if (read_ptr(a, P.boost_comp, out) && fits(out)) return true;
+    if (off && mem_read(a + off, &out, 8) && fits(out)) return true;
+    static uint64_t next;
+    if (!s_boost_class || plat_now_us() < next) return false;
+    next = plat_now_us() + 500000;
+    for (uint32_t o = 0x100; o < 0x1800; o += 8)
+        if (mem_read(a + o, &out, 8) && !(out & 7) && fits(out)) {
+            off = o;
+            return true;
+        }
+    return false;
+}
+
 static CarState read_car(uint64_t a) {
     CarState c{};
     c.actor_ptr = a;
@@ -208,7 +227,7 @@ static CarState read_car(uint64_t a) {
 
     uint64_t o, t;
     float cur, max;
-    if (read_ptr(a, P.boost_comp, o) && read_float(o, P.boost, cur) && cur >= 0.0f) {
+    if (boost_component(a, o) && read_float(o, P.boost, cur) && cur >= 0.0f) {
         if (read_float(o, P.boost_max, max) && max > 0.0f) cur /= max;
         else if (cur > 1.0f) cur /= 100.0f;
         c.boost_amount = cur > 1.0f ? 1.0f : cur;
@@ -286,7 +305,7 @@ static void read_match() {
 
 void init() {
     s_ready = false;
-    s_retry_at = s_rescan_at = 0;
+    s_retry_at = s_rescan_at = s_rebind_at = 0;
     s_event = s_ball = s_player = 0;
     s_events = 0;
     g_match = MatchState{};
@@ -305,6 +324,13 @@ void tick() {
         return;
     }
     mem_cache_reset();
+    // Classes and properties can load late: read them again while there is nothing to drive.
+    if (!g_match.is_match_live && now >= s_rebind_at) {
+        index_classes();
+        if (!bind()) s_ready = false;
+        s_rebind_at = plat_now_us() + 2 * RETRY_US;
+        if (!s_ready) return;
+    }
     // Until our car is on the field, look again every second: it may just not have spawned yet.
     // Addresses get reused after a map change, so the class has to fit as well.
     auto is = [](uint64_t o, uint64_t cls) { return alive(o) && is_a(class_of(o), cls); };

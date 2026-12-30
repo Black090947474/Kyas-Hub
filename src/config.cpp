@@ -16,7 +16,7 @@ namespace kyas::config {
 // ---- On-disk format -----------------------------------------------------
 
 static constexpr uint32_t CFG_MAGIC   = 0x4B594153; // "KYAS"
-static constexpr uint32_t CFG_VERSION = 2;
+static constexpr uint32_t CFG_VERSION = 3;
 
 struct CfgHeader {
     uint32_t magic;
@@ -53,6 +53,8 @@ void reset_defaults() {
     g_config.bot_auto_pause     = true;
     g_config.bot_pause_duration = 0.5f;
     g_config.bot_aggression     = 0.5f;
+    g_config.bot_aerial         = true;
+    g_config.bot_speedflip      = true;
 }
 
 bool save() { return store(KYAS_CFG_PATH); }
