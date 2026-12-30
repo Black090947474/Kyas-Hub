@@ -218,9 +218,8 @@ const char *idle_reason() {
     const MatchState &m = g_match;
     if (!g_config.bot_enabled) return "switched off";
     if (!ue3::ready())         return ue3::status();
-    if (!m.event_found)        return "no match found";
-    if (!m.car_count)          return "no cars readable";
-    if (m.local_car_idx < 0)   return "own car not found";
+    if (m.local_car_idx < 0)
+        return m.car_count ? "own car not found" : m.event_found ? "waiting for the car" : "waiting for a match";
     if (!m.ball.is_valid)      return "ball not found";
     if (!m.is_match_live)      return "match has ended";
     if (m.cars[m.local_car_idx].is_demolished) return "car is demolished";

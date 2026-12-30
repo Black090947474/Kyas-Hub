@@ -12,7 +12,7 @@
 
 
 // ---- Build info -----------------------------------------------------------
-#define KYAS_VERSION       "3.0.1"
+#define KYAS_VERSION       "3.0.2"
 #define KYAS_NAME          "Kyas Hub"
 #define KYAS_DATA_DIR      "/data/KyasHub/"
 #define KYAS_CFG_PATH      "/data/GoldHEN/kyas_cfg.bin"

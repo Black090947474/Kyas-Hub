@@ -96,7 +96,7 @@ struct World {
     }
 };
 
-static uint64_t pc, car, enemy, ball, event_;
+static uint64_t pc, car, enemy, ball, event_, lone;
 
 static void build(World &w, unsigned seed) {
     w.rng.seed(seed);
@@ -198,6 +198,8 @@ static void build(World &w, unsigned seed) {
     array(event_ + 0x320, {team[0], team[1]});
     w.put<uint32_t>(event_ + 0x330, 2);
     w.put<int32_t>(event_ + 0x334, 187);
+    lone = w.object("MenuEvent", w.cls["GameEvent_Soccar_TA"], eng); // leftover with a foreign car
+    array(lone + 0x300, {enemy});
     pc = w.object("PC", w.cls["PlayerController_TA"], eng);
     w.put(pc + 0x210, car);
     w.put(pc + 0x218, w.object("LP", w.cls["LocalPlayer"], eng));
@@ -249,9 +251,20 @@ int main() {
             *(uint64_t *)(objs + (uint64_t)idx * 8) = 0;
         }
         step(2);
-        CHECK(!g_match.is_match_live && g_match.car_count == 0);
+        // Own car and ball are enough to keep driving.
+        CHECK(g_match.is_match_live && g_match.cars[g_match.local_car_idx].actor_ptr == car);
         bot::tick(0.008f);
-        CHECK(!pad::last.valid);
+        CHECK(pad::last.valid);
+
+        // The car despawns: stop. It spawns again: drive on without any other help.
+        w.put<uint64_t>(pc + 0x210, 0);
+        step(2);
+        bot::tick(0.008f);
+        CHECK(!g_match.is_match_live && !pad::last.valid);
+        w.put(pc + 0x210, car);
+        step(2);
+        bot::tick(0.008f);
+        CHECK(g_match.is_match_live && pad::last.valid);
     }
 
     // No engine at all, and one with an unknown property: details are reported, nothing is used.

@@ -3,6 +3,7 @@
 #include "platform.h"
 #include "reflect.h"
 #include <cstdio>
+#include <initializer_list>
 
 namespace kyas::ue3 {
 
@@ -14,7 +15,8 @@ static constexpr uint64_t RETRY_US = 5000000, RESCAN_US = 1000000;
 static bool     s_ready;
 static uint64_t s_retry_at, s_rescan_at;
 static uint64_t s_ge_class, s_car_class, s_ball_class, s_pc_class;
-static uint64_t s_event, s_ball, s_player;
+static uint64_t s_event, s_ball, s_player, s_event_list[16];
+static int      s_events;
 static int      s_tries;
 static char     s_probe[16384];   // raw findings of the last failed search
 static size_t   s_probe_len;
@@ -24,7 +26,7 @@ static struct {
     Prop pri, controller, ground, ground_repl, jumped, double_jumped, demolished, boost_comp;
     Prop boost, boost_max, team, team_index, team_score;
     Prop cars, balls, teams, ended, round_active, overtime, seconds;
-    Prop pawn, player, camera, camera_cache;
+    Prop pawn, pc_car, player, camera, camera_cache;
 } P;
 
 static Prop first(uint64_t cls, const char *a, const char *b) {
@@ -68,11 +70,14 @@ static bool bind() {
     P.overtime      = first(s_ge_class, "bOverTime", "bOvertime");
     P.seconds       = first(s_ge_class, "GameTimeRemaining", "SecondsRemaining");
     P.pawn          = find_prop(s_pc_class, "Pawn");
+    P.pc_car        = find_prop(s_pc_class, "Car");
     P.player        = find_prop(s_pc_class, "Player");
     P.camera        = find_prop(s_pc_class, "PlayerCamera");
     P.camera_cache  = find_prop(cam, "CameraCache");
     return s_ge_class && s_car_class && s_ball_class && P.loc && P.rot && P.vel;
 }
+
+static uint64_t own_car();
 
 bool        ready()  { return s_ready; }
 const char *status() {
@@ -99,9 +104,9 @@ size_t report(char *out, size_t size) {
     SHOW(ground_repl); SHOW(jumped); SHOW(double_jumped); SHOW(demolished); SHOW(boost_comp);
     SHOW(boost); SHOW(boost_max); SHOW(team); SHOW(team_index); SHOW(team_score); SHOW(cars);
     SHOW(balls); SHOW(teams); SHOW(ended); SHOW(round_active); SHOW(overtime); SHOW(seconds);
-    SHOW(pawn); SHOW(player); SHOW(camera); SHOW(camera_cache);
+    SHOW(pawn); SHOW(pc_car); SHOW(player); SHOW(camera); SHOW(camera_cache);
 #undef SHOW
-    ADD("live: event=%d ball=%d player=%d cars=%d local=%d team=%d\n", s_event != 0, s_ball != 0,
+    ADD("live: events=%d event=%d own_car=%d ball=%d player=%d cars=%d local=%d team=%d\n", s_events, s_event != 0, own_car() != 0, s_ball != 0,
         s_player != 0, g_match.car_count, g_match.local_car_idx, g_match.local_team);
     ADD("bot: %s\n", bot::idle_reason() ? bot::idle_reason() : "driving");
     if (s_probe_len) ADD("---- search details ----\n%s", s_probe);
@@ -121,8 +126,17 @@ static bool event_usable(uint64_t e) {
     return alive(e) && (!P.cars || read_array(e, P.cars, t, 1) > 0);
 }
 
+// The car the player on this console controls right now, 0 before it has spawned.
+static uint64_t own_car() {
+    uint64_t c;
+    for (const Prop p : {P.pawn, P.pc_car})
+        if (s_player && read_ptr(s_player, p, c) && alive(c) && is_a(class_of(c), s_car_class)) return c;
+    return 0;
+}
+
 static void find_instances() {
     s_event = s_ball = s_player = 0;
+    s_events = 0;
     const int n = object_count();
     uint64_t seen_cls = 0;
     int      seen_kind = 0;
@@ -136,13 +150,24 @@ static void find_instances() {
             seen_kind = is_a(c, s_ge_class) ? 1 : is_a(c, s_ball_class) ? 2 : s_pc_class && is_a(c, s_pc_class) ? 3 : 0;
         }
         if (!seen_kind || is_default_object(o)) continue;
-        if (seen_kind == 1 && event_usable(o)) s_event = o;
+        if (seen_kind == 1) {
+            if (s_events < 16) s_event_list[s_events++] = o;
+        }
         else if (seen_kind == 2) s_ball = o;
         else if (seen_kind == 3) {
             // Only the controller of a player on this console has a Player object.
             uint64_t pl;
             if (!s_player && read_ptr(o, P.player, pl) && alive(pl)) s_player = o;
         }
+    }
+    // Several events can exist (menu, last match): take the one our car is in.
+    const uint64_t mine = own_car();
+    for (int i = 0; i < s_events; i++) {
+        uint64_t cars[8];
+        const int k = read_array(s_event_list[i], P.cars, cars, 8);
+        if (k > 0) s_event = s_event_list[i];
+        for (int j = 0; j < k; j++)
+            if (mine && cars[j] == mine) return;
     }
 }
 
@@ -206,30 +231,33 @@ static void read_camera(CameraState &cam) {
 static void read_match() {
     MatchState m{};
     m.local_car_idx = m.local_team = -1;
-    m.event_found = true;
+    m.event_found = s_event != 0;
 
-    uint64_t ptrs[8], pawn = 0, t;
-    const int n = read_array(s_event, P.cars, ptrs, 8);
-    if (s_player) read_ptr(s_player, P.pawn, pawn);
+    uint64_t ptrs[8], t;
+    const uint64_t pawn = own_car();
+    int n = s_event ? read_array(s_event, P.cars, ptrs, 8) : 0;
+    bool listed = !pawn;
+    for (int i = 0; i < n; i++) listed |= ptrs[i] == pawn;
+    if (!listed) ptrs[n < 8 ? n++ : 7] = pawn; // our own car counts even if the event does not list it
     for (int i = 0; i < n; i++) {
         CarState c = read_car(ptrs[i]);
         if (!c.is_valid) continue;
         // Without a known player controller, only the local car has a controller at all.
-        c.is_local = s_player ? ptrs[i] == pawn : m.local_car_idx < 0 && read_ptr(ptrs[i], P.controller, t);
+        c.is_local = pawn ? ptrs[i] == pawn : !s_player && m.local_car_idx < 0 && read_ptr(ptrs[i], P.controller, t);
         if (c.is_local) {
             m.local_car_idx = m.car_count;
             m.local_team = c.team_index;
         }
         m.cars[m.car_count++] = c;
     }
-    // The controller's Pawn was not one of the cars: a car alone on the field is ours.
-    if (m.local_car_idx < 0 && m.car_count == 1) {
+    // No player controller known: a car alone on the field is ours.
+    if (!s_player && m.local_car_idx < 0 && m.car_count == 1) {
         m.cars[0].is_local = true;
         m.local_car_idx = 0;
         m.local_team = m.cars[0].team_index;
     }
 
-    if (read_array(s_event, P.balls, &t, 1) == 1) s_ball = t;
+    if (s_event && read_array(s_event, P.balls, &t, 1) == 1) s_ball = t;
     if (alive(s_ball)) {
         m.ball.is_valid = read_vec(s_ball, P.loc, m.ball.position, 12000.0f) &&
                           read_vec(s_ball, P.vel, m.ball.velocity, 20000.0f);
@@ -238,7 +266,7 @@ static void read_match() {
     }
 
     uint64_t teams[2];
-    const int tn = read_array(s_event, P.teams, teams, 2);
+    const int tn = s_event ? read_array(s_event, P.teams, teams, 2) : 0;
     for (int i = 0; i < tn; i++) {
         int idx = i, score = 0;
         read_int(teams[i], P.team_index, idx);
@@ -247,10 +275,10 @@ static void read_match() {
     }
 
     bool b;
-    m.is_overtime = read_bool(s_event, P.overtime, b) && b;
-    read_float(s_event, P.seconds, m.game_time);
-    m.round_active = !read_bool(s_event, P.round_active, b) || b;
-    const bool ended = read_bool(s_event, P.ended, b) && b;
+    m.is_overtime = s_event && read_bool(s_event, P.overtime, b) && b;
+    if (s_event) read_float(s_event, P.seconds, m.game_time);
+    m.round_active = !s_event || !read_bool(s_event, P.round_active, b) || b;
+    const bool ended = s_event && read_bool(s_event, P.ended, b) && b;
     read_camera(m.camera);
     m.is_match_live = !ended && m.ball.is_valid && m.local_car_idx >= 0;
     g_match = m;
@@ -259,6 +287,10 @@ static void read_match() {
 void init() {
     s_ready = false;
     s_retry_at = s_rescan_at = 0;
+    s_event = s_ball = s_player = 0;
+    s_events = 0;
+    g_match = MatchState{};
+    g_match.local_car_idx = g_match.local_team = -1;
     s_tries = 0;
 }
 
@@ -273,18 +305,18 @@ void tick() {
         return;
     }
     mem_cache_reset();
-    if (!event_usable(s_event) || (s_player && !alive(s_player)) || !s_player) {
-        if (now >= s_rescan_at) {
-            s_rescan_at = now + RESCAN_US;
-            find_instances();
-        }
+    // Until our car is on the field, look again every second: it may just not have spawned yet.
+    // Addresses get reused after a map change, so the class has to fit as well.
+    auto is = [](uint64_t o, uint64_t cls) { return alive(o) && is_a(class_of(o), cls); };
+    if (!is(s_event, s_ge_class)) s_event = 0;
+    if (!is(s_player, s_pc_class)) s_player = 0;
+    if (!is(s_ball, s_ball_class)) s_ball = 0;
+    if ((!g_match.is_match_live || !s_event || !s_player) && now >= s_rescan_at) {
+        find_instances();
+        s_rescan_at = plat_now_us() + RESCAN_US;
     }
-    if (event_usable(s_event)) read_match();
-    else {
-        MatchState none{};
-        none.local_car_idx = none.local_team = -1;
-        g_match = none;
-    }
+    if (!event_usable(s_event)) s_event = 0;
+    read_match();
 }
 
 } // namespace kyas::ue3
